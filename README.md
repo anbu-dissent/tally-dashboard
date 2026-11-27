@@ -2,7 +2,38 @@
 
 **Your Tally books, checked before they are charted.**
 
-A free, open-source desktop app for Indian finance teams. Load three XML exports from Tally and get:
+A free, open-source desktop app for Indian finance teams. Load three XML exports from Tally; the app rebuilds the year from the vouchers, proves it against Tally's own closing balances, and only then charts it.
+
+## Preview
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-overview.png" alt="Finance dashboard: data-quality verdict, KPI tiles, revenue vs expenses by month and cash and bank balance" width="100%">
+  <br><sub><b>The dashboard.</b> Verdict on top, KPIs in ₹ lakh, monthly revenue, expenses and net profit, cash and OD position.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/app-load-exports.png" alt="App home screen with the three Tally export cards loaded" width="100%"><br><sub><b>1. Load three exports.</b> Each card lists the exact TallyPrime export settings. Drag a file in, or try the sample company.</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/app-verdict-and-checks.png" alt="Results screen with the data-quality verdict, KPIs, download buttons and the list of checks" width="100%"><br><sub><b>2. Get a verdict.</b> About 35 checks grouped by area, proven against Tally's closing masters. One click to the dashboard, Excel pack or CSVs.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/app-finding-detail.png" alt="An expanded finding showing why it matters, how to fix it in Tally and the affected party" width="100%"><br><sub><b>3. Every finding explains itself.</b> Why it matters, how to fix it in Tally, and the exact parties or vouchers involved.</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/dashboard-ageing.png" alt="Receivables and payables ageing buckets with party-wise outstanding" width="100%"><br><sub><b>4. Bill-wise ageing.</b> Receivables and payables by bucket and party, from Tally's own closing bills.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/dashboard-monthly-pnl.png" alt="Month-wise profit and loss table with gross and net profit margins" width="100%"><br><sub><b>5. Month-wise P&amp;L.</b> Gross and net profit with margins, then ledger-level lines for drill-down.</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/dashboard-cash-and-working-capital.png" alt="Money in vs money out chart and receivables vs payables trend" width="100%"><br><sub><b>6. Cash and working capital.</b> Money in vs out of bank and cash, and the receivables vs payables trend.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/dashboard-top-customers-vendors.png" alt="Top customers by revenue and top vendors by bills booked" width="100%"><br><sub><b>7. Top customers and vendors.</b> Revenue and bills booked, excluding GST.</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/dashboard-items-to-review.png" alt="Data-quality items to review listed at the foot of the dashboard" width="100%"><br><sub><b>8. Caveats travel with the charts.</b> Open findings are printed on the dashboard itself, so a shared copy carries them.</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Real screenshots of v0.3.0 running on the bundled sample company (<code>sample/</code>). All names and numbers are made up.</sub></p>
+
+## What you get
+
 
 1. **A data-quality verdict.** About 35 checks: opening trial balance, unbalanced vouchers, a ledger-by-ledger reconciliation of *opening + vouchers = Tally's closing*, the gap between party balances and bill-wise ageing, orphan bill references, duplicate invoice numbers, negative cash days, unclassified ledgers and more. Each finding says why it matters and how to fix it in Tally.
 2. **A CFO dashboard.** Revenue, gross and net profit by month, cash and bank, money in vs out, receivables and payables with bill-wise ageing, top customers and vendors, expense breakdown, month-wise P&L and balance sheet summary. One HTML file that works offline.
@@ -10,11 +41,6 @@ A free, open-source desktop app for Indian finance teams. Load three XML exports
 4. **Every Tally table as CSV**, for your own Power BI or Excel model.
 
 Works for any company on TallyPrime (and Tally.ERP 9 with a manual check). No setup per company: ledgers are classified through Tally's own predefined groups.
-
-![Loading the exports](docs/screenshot-load.png)
-![Data-quality results](docs/screenshot-app.png)
-![Dashboard](docs/screenshot.png)
-*Screens show the included sample company. All names and numbers are made up.*
 
 ## Principles
 
