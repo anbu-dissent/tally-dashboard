@@ -2,13 +2,14 @@
 
 | Message or symptom | What to do |
 |---|---|
-| `Python not found` (run.bat) | Install Python from python.org and tick **Add python.exe to PATH**. Close and reopen the folder, then run again. |
+| `Python not found` (run.bat, source only) | Install Python from python.org and tick **Add python.exe to PATH**. Close and reopen the folder, then run again. |
 | `pip` fails at the office | Your network blocks PyPI. Ask IT, or run `python -m pip install --proxy http://proxy:port -r requirements.txt`. |
 | Run button stays grey | Load the opening masters and transactions first. Closing masters are optional. |
 | "These files come from different companies" | Export all three files with the same company open in Tally. |
 | Verdict *Not reliable*, closing ledgers differ | Files exported for different dates, or entries posted between exports. Export all three again in one sitting; set the closing date in step 2 to the *Closing balance as on* date. |
 | Windows SmartScreen blocks TallyDashboard.exe | The app is not code-signed. *More info > Run anyway*, or run from source with run.bat. |
-| App opened but browser did not | Open the address shown in the black window (e.g. http://127.0.0.1:8765) yourself. |
+| Double-clicked but no window appeared | Wait 10 seconds (first start unpacks the app). Then open http://127.0.0.1:8765 in Edge or Chrome. The log is in Documents › Tally Dashboard › app.log. |
+| Needed "Run as administrator" | Not needed with the app from Releases: it keeps files in Documents. If you run from source, unzip the project outside Program Files. |
 | `No vouchers found in the transactions file` | You exported a report (e.g. Trial Balance) or used Excel/ASCII format. Re-export vouchers in **XML (Data Interchange)** via the Day Book route. |
 | `No accounting lines were found for the period` | The FY detected does not match the vouchers. Set the FY start in step 2, or check the closing date. |
 | Everything is "Other balance sheet items" | Groups were exported without their parents. Re-export **All Masters** with *Include dependent masters = Yes*. |

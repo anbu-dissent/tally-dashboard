@@ -21,7 +21,20 @@ from . import __version__
 
 FROZEN = getattr(sys, "frozen", False)
 PKG = os.path.join(sys._MEIPASS, "tallydash") if FROZEN else os.path.dirname(os.path.abspath(__file__))
-BASE = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(PKG)
+
+
+def _documents():
+    home = os.path.expanduser("~")
+    for cand in (os.path.join(os.environ.get("USERPROFILE", home), "Documents"), os.path.join(home, "Documents")):
+        if os.path.isdir(cand):
+            return cand
+    return home
+
+
+SAMPLE = os.path.join(sys._MEIPASS, "sample") if FROZEN else os.path.join(os.path.dirname(PKG), "sample")
+
+# The installed app keeps its files in Documents\Tally Dashboard: always writable, no admin rights needed.
+BASE = os.path.join(_documents(), "Tally Dashboard") if FROZEN else os.path.dirname(PKG)
 DATA = os.path.join(BASE, "data")
 OUT = os.path.join(BASE, "out")
 CONFIG = os.path.join(BASE, "tallydash.json")
@@ -35,6 +48,7 @@ KINDS = {
 COMPANY_RE = re.compile(r"<SVCURRENTCOMPANY>([^<]+)</SVCURRENTCOMPANY>")
 DATE_RE = re.compile(r"<DATE>(\d{8})</DATE>")
 
+LAST_PING = {"t": None}
 JOB = {"running": False, "stage": "", "pct": 0, "log": [], "error": None, "summary": None, "files": {}, "started": None}
 LOCK = threading.Lock()
 
@@ -77,7 +91,8 @@ def _sniff(path):
         elif not low.lstrip().startswith("<"):
             info["kind_guess"] = "not xml"
         else:
-            info["kind_guess"] = "transactions" if "<VOUCHER" in text else ("masters" if "<LEDGER" in text or "<GROUP" in text else "unknown")
+            info["kind_guess"] = "transactions" if re.search(r"<VOUCHER[ >]", text) else (
+                "masters" if re.search(r"<(LEDGER|GROUP)[ >]", text) else "unknown")
         if info["kind_guess"] == "transactions" and size < 400_000_000:
             with open(path, "rb") as f:
                 b = f.read()
@@ -203,11 +218,14 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             with open(os.path.join(PKG, "templates", "app.html"), encoding="utf-8") as f:
                 return self._send(200, f.read().replace("__VERSION__", __version__), "text/html; charset=utf-8")
+        if u.path == "/api/ping":
+            LAST_PING["t"] = time.time()
+            return self._send(200, {"ok": True})
         if u.path.startswith("/static/"):
             name = os.path.basename(u.path)
             p = os.path.join(PKG, "static", "fonts" if name.endswith(".woff2") else "", name)
             if os.path.isfile(p):
-                ctype = "font/woff2" if name.endswith(".woff2") else "text/css"
+                ctype = {"woff2": "font/woff2", "png": "image/png", "ico": "image/x-icon"}.get(name.rsplit(".", 1)[-1], "text/css")
                 with open(p, "rb") as f:
                     return self._send(200, f.read(), ctype, {"Cache-Control": "max-age=86400"})
             return self._send(404, {"error": "not found"})
@@ -255,6 +273,21 @@ class Handler(BaseHTTPRequestHandler):
                           "uploaded": dt.datetime.now().isoformat(timespec="minutes"), **info}
             _write_json(FILES_META, meta)
             return self._send(200, _state())
+        if u.path == "/api/load-sample":
+            import shutil
+            os.makedirs(DATA, exist_ok=True)
+            meta = _read_json(FILES_META, {})
+            for kind, (fname, _t) in KINDS.items():
+                src = os.path.join(SAMPLE, fname)
+                if os.path.exists(src):
+                    shutil.copyfile(src, os.path.join(DATA, fname))
+                    meta[kind] = {"original": "Sample: " + fname, "uploaded": dt.datetime.now().isoformat(timespec="minutes"),
+                                  **_sniff(os.path.join(DATA, fname))}
+            _write_json(FILES_META, meta)
+            cur = _read_json(CONFIG, {})
+            cur["as_at"] = "2026-11-30"
+            _write_json(CONFIG, cur)
+            return self._send(200, _state())
         if u.path == "/api/remove":
             kind = (q.get("kind") or [""])[0]
             if kind in KINDS:
@@ -301,16 +334,73 @@ def _free_port(preferred=8765):
     return 0
 
 
+def _already_running(port=8765):
+    """If the app is already open, return its URL so a second launch just shows the window."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
+            if r.status == 200:
+                return f"http://127.0.0.1:{port}/"
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _browser_candidates():
+    if sys.platform.startswith("win"):
+        roots = [os.environ.get(k, "") for k in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+        rel = [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"]
+        return [os.path.join(r, x) for x in rel for r in roots if r]
+    if sys.platform == "darwin":
+        return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    return ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"]
+
+
+def open_window(url):
+    """Open the app in its own window (Edge/Chrome app mode: no tabs or address bar). Falls back to the default browser."""
+    profile = os.path.join(BASE, ".window")
+    for exe in _browser_candidates():
+        if os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1340,900", f"--user-data-dir={profile}",
+                                  "--no-first-run", "--no-default-browser-check"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except OSError:
+                continue
+    webbrowser.open(url)
+    return False
+
+
+def _watchdog(httpd, grace=40):
+    """Stop the engine once the app window has been closed (no heartbeat for `grace` seconds)."""
+    while True:
+        time.sleep(5)
+        t = LAST_PING["t"]
+        if t and time.time() - t > grace and not JOB["running"]:
+            httpd.shutdown()
+            return
+
+
 def serve(port=0, open_browser=True):
     os.makedirs(DATA, exist_ok=True)
     os.makedirs(OUT, exist_ok=True)
+    if FROZEN:                                   # no console in the packaged app: keep a log instead
+        logf = open(os.path.join(BASE, "app.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = logf
+    if not port:
+        url = _already_running()
+        if url:
+            open_window(url)
+            return 0
     port = port or _free_port()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/"
-    print(f"Tally Dashboard {__version__} is running at {url}")
-    print("Keep this window open while you use the app. Close it (or press Quit in the app) to stop.")
+    print(f"Tally Dashboard {__version__} is running at {url} (files in {BASE})")
     if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: open_window(url)).start()
+        threading.Thread(target=_watchdog, args=(httpd,), daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

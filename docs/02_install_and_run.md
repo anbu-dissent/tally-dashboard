@@ -2,19 +2,22 @@
 
 There are two ways to run it. Both do exactly the same thing on your own computer.
 
-## Option A: the ready-made app (no Python needed)
+## Option A: the app (recommended)
 
-1. Go to the **Releases** page of this repository and download `TallyDashboard-windows.zip` (or `-macos.zip`).
-2. Unzip it anywhere, e.g. `C:\TallyDashboard`.
-3. Double-click **TallyDashboard.exe**. A small black window opens (keep it open; it is the app's engine) and the app opens in your browser.
+1. Open the **Releases** page of this repository and download **TallyDashboard-Windows.exe** (Mac: **TallyDashboard-macOS.zip**, unzip, move *Tally Dashboard* to Applications).
+2. Double-click it. The app opens in its own window. Nothing is installed and no admin rights are needed.
+3. First run only: Windows SmartScreen may warn because the app is not code-signed: *More info › Run anyway*. On Mac: right-click › *Open* › *Open*.
 
-Windows SmartScreen may warn that the app is from an unknown publisher, because it is not code-signed. Click *More info > Run anyway*, or use Option B if your IT policy does not allow unsigned apps. You can read every line of the source in this repository.
+Your files and results are kept in **Documents › Tally Dashboard** (`data` and `out`). Close the window to quit; the app stops by itself. Opening it again while it is running just brings the window back.
 
-## Option B: run from source (Python)
+## Option B: run from source (developers)
 
-1. Install **Python 3.9+** from https://www.python.org/downloads/ and tick **Add python.exe to PATH** on the first screen.
-2. On this repository's page click **Code > Download ZIP**, and unzip.
-3. Double-click **run.bat** (Mac/Linux: `./run.sh`). The first run installs two libraries (`lxml`, `openpyxl`), then the app opens in your browser.
+```bash
+pip install -r requirements.txt
+python -m tallydash
+```
+
+When run from source, files are kept in the project's own `data` and `out` folders. `run.bat` / `run.sh` do the same thing.
 
 ## Using the app
 
@@ -25,9 +28,9 @@ Windows SmartScreen may warn that the app is from an unknown publisher, because 
 | 3. Run checks and build | One button. Progress and a log appear below it. |
 | 4. Results | A data-quality verdict, headline numbers, every check with why it matters and how to fix it, and buttons for the dashboard, the Excel pack, the raw CSVs and the output folder. |
 
-Click **Quit** (top right) or close the black window to stop the app.
+Close the window (or click **Quit**) to stop the app. **Files** (top right) opens the output folder.
 
-Your files are copied into the app's `data` folder and the outputs go to `out`. Nothing is uploaded anywhere: the app listens only on `127.0.0.1` (this computer).
+Your files are copied into *Documents › Tally Dashboard › data* and the outputs go to *› out*. Nothing is uploaded anywhere: the app listens only on `127.0.0.1` (this computer).
 
 ## Outputs (in `out`)
 

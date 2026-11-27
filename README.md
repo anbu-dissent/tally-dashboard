@@ -22,10 +22,21 @@ Works for any company on TallyPrime (and Tally.ERP 9 with a manual check). No se
 - **No AI needed.** Plain Python and plain JavaScript you can read. Use Claude or ChatGPT only if you want help setting up or extending it ([prompts](docs/AI_SETUP_PROMPT.md)).
 - **Checked, not assumed.** The year is rebuilt from vouchers and then proven against Tally's own closing balances. If they do not agree, the app says *Not reliable* instead of drawing confident charts.
 
+## Get the app
+
+| | |
+|---|---|
+| **Windows** | Download **TallyDashboard-Windows.exe** from [Releases](../../releases/latest) and double-click it. |
+| **Mac** | Download **TallyDashboard-macOS.zip** from [Releases](../../releases/latest), unzip, open *Tally Dashboard*. |
+
+No installation, no Python, no admin rights. The app opens in its own window; your files stay in *Documents › Tally Dashboard*. First run on Windows: if SmartScreen warns, click *More info › Run anyway* (the app is open source but not code-signed).
+
+**New here? Read the illustrated [Setup Guide (PDF)](docs/Tally-Dashboard-Setup-Guide.pdf)**: ten minutes from Tally to a checked dashboard.
+
 ## Quick start
 
-1. **Get the app.** Download `TallyDashboard-windows.zip` from **Releases**, unzip, double-click `TallyDashboard.exe`. (Or download the source and double-click `run.bat`; needs Python 3.9+.)
-2. **Export three files from Tally** (Alt+E), all for the same company and closing date:
+1. **Open the app** and click *Try it with a sample company* to see a full run.
+2. **Export three files from Tally** (Alt+E), same company and closing date:
 
    | File | Key settings |
    |---|---|
@@ -33,16 +44,23 @@ Works for any company on TallyPrime (and Tally.ERP 9 with a manual check). No se
    | Transactions | All Vouchers · Period: FY start to your closing date · XML (Data Interchange) |
    | Closing masters | Same as opening masters, with Closing balance as on: **your closing date** (e.g. 30-Nov-26) |
 
-   Full steps: **[docs/01_export_from_tally.md](docs/01_export_from_tally.md)**
 3. **Drop the files on their cards**, confirm the closing date, click **Run checks and build**.
 4. **Read the verdict**, fix what matters in Tally, then open the dashboard.
 
-Try it first with the sample company in `sample/` (closing date 30-Nov-2026).
+### Running from source (developers)
+
+```bash
+pip install -r requirements.txt
+python -m tallydash                       # the app
+python -m tallydash build --opening data/Masters_Opening.xml --txn data/Transactions.xml \
+                          --closing data/Masters_Closing.xml --as-at 2026-11-30   # command line
+```
 
 ## Documentation
 
 | | |
 |---|---|
+| [Setup Guide (PDF)](docs/Tally-Dashboard-Setup-Guide.pdf) | Illustrated, start here |
 | [01 Export from Tally](docs/01_export_from_tally.md) | The three exports, setting by setting |
 | [02 Install and run](docs/02_install_and_run.md) | App, source, command line, outputs, settings |
 | [03 How the numbers are built](docs/03_dashboard.md) | Voucher filters, GL logic, classification, every formula, stock |
@@ -54,8 +72,9 @@ Try it first with the sample company in `sample/` (closing date 30-Nov-2026).
 ## Project layout
 
 ```
-TallyDashboard.py           launcher used for the .exe build
-run.bat / run.sh            start the app from source
+TallyDashboard.py           launcher used for the desktop app build
+assets/                     app icon
+run.bat / run.sh            start from source (developers only; users download the app)
 tallydash/
   app.py                    local app server (standard library only)
   parse.py                  clean and flatten Tally XML, in parallel
@@ -75,7 +94,8 @@ tests/                      end-to-end tests against an independently computed a
 - One company and one financial year per run.
 - Monthly gross profit needs month-end stock values if you hold stock; FYTD is right automatically when closing masters are loaded.
 - Cost centres, GST returns, inventory movement and budgets are not on the dashboard yet. Cost centre and inventory tables are in the raw CSV zip.
-- The Windows app is not code-signed, so SmartScreen will warn on first run.
+- The Windows app is not code-signed, so SmartScreen warns on first run (More info › Run anyway).
+- Files above about 1 GB may run out of memory (streaming parser planned).
 
 ## Contributing
 

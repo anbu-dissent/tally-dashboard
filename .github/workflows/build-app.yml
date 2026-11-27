@@ -1,6 +1,7 @@
-# Builds the double-click app for Windows and macOS.
-# Push a tag like v0.2.0 (or run it from the Actions tab) and the files appear
-# under Releases, so users can download the app without installing Python.
+# Builds the desktop app and attaches it to a GitHub Release.
+# Push a tag like v0.3.0 (or run it from the Actions tab). Users then download
+# TallyDashboard-Windows.exe or TallyDashboard-macOS.zip from the Releases page:
+# no Python, no .bat files, no admin rights.
 name: Build app
 
 on:
@@ -21,40 +22,59 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover tests -v
 
-  build:
+  windows:
     needs: test
-    strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            asset: TallyDashboard-windows.zip
-          - os: macos-latest
-            asset: TallyDashboard-macos.zip
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt pyinstaller
-      - name: Build
+      - name: Build TallyDashboard.exe
         run: >
-          pyinstaller --onefile --name TallyDashboard
-          --add-data "tallydash/templates:tallydash/templates"
-          --add-data "tallydash/static:tallydash/static"
+          pyinstaller --onefile --noconsole --name TallyDashboard --icon assets/icon.ico
+          --add-data "tallydash/templates;tallydash/templates"
+          --add-data "tallydash/static;tallydash/static"
+          --add-data "sample/Masters_Opening.xml;sample" --add-data "sample/Masters_Closing.xml;sample" --add-data "sample/Transactions.xml;sample"
           --hidden-import lxml.etree --collect-submodules tallydash
           TallyDashboard.py
-      - name: Package
-        shell: bash
+      - name: Smoke test (sample company, command-line mode)
+        shell: pwsh
         run: |
-          mkdir -p pkg/TallyDashboard/data pkg/TallyDashboard/sample
-          cp dist/TallyDashboard* pkg/TallyDashboard/
-          cp README.md LICENSE config.example.json pkg/TallyDashboard/
-          cp data/README.md pkg/TallyDashboard/data/
-          cp sample/*.xml pkg/TallyDashboard/sample/
-          cp -r docs pkg/TallyDashboard/
-          cd pkg && 7z a ../${{ matrix.asset }} TallyDashboard >/dev/null || zip -r ../${{ matrix.asset }} TallyDashboard
+          $p = Start-Process -FilePath dist\TallyDashboard.exe -ArgumentList 'build','--opening','sample\Masters_Opening.xml','--closing','sample\Masters_Closing.xml','--txn','sample\Transactions.xml','--as-at','2026-11-30','--out','smoke' -Wait -PassThru
+          Get-ChildItem smoke
+          if (-not (Test-Path smoke\*_dashboard.html)) { throw "dashboard not produced" }
+          if (-not (Test-Path smoke\*_data_pack.xlsx)) { throw "workbook not produced" }
+      - run: Copy-Item dist\TallyDashboard.exe TallyDashboard-Windows.exe
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.asset }}", path: "${{ matrix.asset }}" }
+        with: { name: TallyDashboard-Windows, path: TallyDashboard-Windows.exe }
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
-        with: { files: "${{ matrix.asset }}" }
+        with: { files: TallyDashboard-Windows.exe }
+
+  macos:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build Tally Dashboard.app
+        run: >
+          pyinstaller --windowed --name "Tally Dashboard" --icon assets/icon.icns
+          --add-data "tallydash/templates:tallydash/templates"
+          --add-data "tallydash/static:tallydash/static"
+          --add-data "sample/Masters_Opening.xml:sample" --add-data "sample/Masters_Closing.xml:sample" --add-data "sample/Transactions.xml:sample"
+          --hidden-import lxml.etree --collect-submodules tallydash
+          TallyDashboard.py
+      - name: Smoke test
+        run: |
+          "dist/Tally Dashboard.app/Contents/MacOS/Tally Dashboard" build --opening sample/Masters_Opening.xml --closing sample/Masters_Closing.xml --txn sample/Transactions.xml --as-at 2026-11-30 --out smoke || true
+          ls smoke/*_dashboard.html
+      - run: ditto -c -k --keepParent "dist/Tally Dashboard.app" TallyDashboard-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: TallyDashboard-macOS, path: TallyDashboard-macOS.zip }
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with: { files: TallyDashboard-macOS.zip }

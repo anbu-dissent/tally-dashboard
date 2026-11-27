@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tally Dashboard</title>
 <link rel="stylesheet" href="/static/brand.css">
+<link rel="icon" href="/static/icon.png">
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;background:var(--white);color:var(--text);font-family:Sora,Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5}
@@ -47,8 +48,8 @@
   .fcard .sub{color:var(--muted);font-size:12.5px;margin:0}
   .settings{border-top:1px solid var(--line);padding-top:10px;font-size:12px}
   .settings div{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
-  .settings div span:first-child{color:var(--muted)}
-  .settings div span:last-child{font-weight:500;text-align:right}
+  .settings div span:first-child{color:var(--muted);flex:1 1 55%}
+  .settings div span:last-child{font-weight:500;text-align:right;flex:0 1 45%}
   .settings .hl span:last-child{color:var(--cyprus)}
   .drop{border:1px dashed var(--c60);border-radius:8px;padding:16px;text-align:center;color:var(--muted);font-size:12.5px;cursor:pointer;transition:background .15s}
   .drop.over{background:var(--off);border-color:var(--cyprus)}
@@ -132,6 +133,7 @@
   <div class="wrap bar">
     <div class="brand"><b>Tally Dashboard</b><span>v__VERSION__</span></div>
     <div class="right"><span>Runs on this computer. Your data does not leave it.</span>
+      <button class="btn ghost" onclick="fetch('/api/open-folder?which=out',{method:'POST'})">Files</button>
       <button class="btn ghost" onclick="quitApp()">Quit</button></div>
   </div>
   <div class="wrap hero">
@@ -144,7 +146,8 @@
 <main class="wrap">
   <section class="step">
     <div class="step-head"><span class="step-no">1</span><div><h2>Load your Tally exports</h2>
-      <p>Export from TallyPrime with <b>Alt+E</b>. Use exactly these settings. Drag a file onto its card, or click to choose.</p></div></div>
+      <p>Export from TallyPrime with <b>Alt+E</b>. Use exactly these settings. Drag a file onto its card, or click to choose.
+      First time? <button class="link" onclick="loadSample()">Try it with a sample company</button>.</p></div></div>
     <div class="files" id="files"></div>
     <div class="company-warn" id="companyWarn"></div>
   </section>
@@ -208,12 +211,12 @@
 const FILES = [
   {kind:'opening', tag:'Required', title:'Opening masters', sub:'Balances and open bills at the start of the year.',
    rows:[['Export','Alt+E → Masters'],['Type of master','All Masters'],['Include dependent masters','Yes'],
-         ['Export closing balance as opening balance','Yes',1],['Closing balance as on','Day before FY start, e.g. 31-Mar-26',1],['File format','XML (Data Interchange)']]},
+         ['Export closing balance as opening balance','Yes',1],['Closing balance as on','Day before FY start (e.g. 31-Mar-26)',1],['File format','XML (Data Interchange)']]},
   {kind:'txn', tag:'Required', title:'Transactions', sub:'Every voucher from the FY start to your closing date.',
    rows:[['Export','Alt+E → Transactions'],['Period (F2)','FY start to closing date',1],['Vouchers','All Vouchers'],['File format','XML (Data Interchange)']]},
   {kind:'closing', tag:'Recommended', title:'Closing masters', sub:'Tally’s own closing balances, used to prove the numbers.',
    rows:[['Export','Alt+E → Masters'],['Type of master','All Masters'],['Include dependent masters','Yes'],
-         ['Export closing balance as opening balance','Yes',1],['Closing balance as on','Your closing date, e.g. 30-Nov-26',1],['File format','XML (Data Interchange)']]},
+         ['Export closing balance as opening balance','Yes',1],['Closing balance as on','Your closing date (e.g. 30-Nov-26)',1],['File format','XML (Data Interchange)']]},
 ];
 let STATE = null, filter = 'issues', pickKind = null, polling = null;
 const $ = id => document.getElementById(id);
@@ -285,6 +288,7 @@ function upload(kind, file, card){
   x.onerror = () => alert('Could not load the file. Is the app window still open?');
   x.send(file);
 }
+async function loadSample(){ STATE = await (await fetch('/api/load-sample', {method:'POST'})).json(); $('asAt').value = '2026-11-30'; renderFiles(); }
 async function removeFile(kind){ STATE = await (await fetch('/api/remove?kind=' + kind, {method:'POST'})).json(); renderFiles(); }
 
 async function saveConfig(){
@@ -372,6 +376,7 @@ document.querySelectorAll('.chip').forEach(b => b.onclick = () => {
 async function quitApp(){ if (!confirm('Close Tally Dashboard?')) return; await fetch('/api/quit', {method:'POST'});
   document.body.innerHTML = '<div style="padding:80px;text-align:center;font-family:Sora,Arial">Tally Dashboard has stopped. You can close this tab.</div>'; }
 
+setInterval(() => fetch('/api/ping').catch(() => {}), 4000); fetch('/api/ping');
 (async function init(){
   STATE = await (await fetch('/api/state')).json();
   const c = STATE.config || {};
