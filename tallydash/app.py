@@ -63,15 +63,26 @@ def _sniff(path):
         size = os.path.getsize(path)
         if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
             text = head.decode("utf-16", errors="ignore")
+        elif len(head) > 3 and head[1:2] == b"\x00" and head[3:4] == b"\x00":
+            text = head.decode("utf-16-le", errors="ignore")
         else:
             text = head.decode("utf-8", errors="ignore")
         m = COMPANY_RE.search(text)
         info["company"] = m.group(1).strip() if m else ""
-        info["kind_guess"] = "transactions" if "<VOUCHER" in text else ("masters" if "<LEDGER" in text or "<GROUP" in text else "unknown")
+        low = text[:3000].lower()
+        if head[:4] == b"PK\x03\x04" or head[:4] == b"\xd0\xcf\x11\xe0":
+            info["kind_guess"] = "not xml"
+        elif "<html" in low:
+            info["kind_guess"] = "html"
+        elif not low.lstrip().startswith("<"):
+            info["kind_guess"] = "not xml"
+        else:
+            info["kind_guess"] = "transactions" if "<VOUCHER" in text else ("masters" if "<LEDGER" in text or "<GROUP" in text else "unknown")
         if info["kind_guess"] == "transactions" and size < 400_000_000:
             with open(path, "rb") as f:
                 b = f.read()
-            t = b.decode("utf-16", errors="ignore") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else b.decode("utf-8", errors="ignore")
+            t = b.decode("utf-16", errors="ignore") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else (
+                b.decode("utf-16-le", errors="ignore") if b[1:2] == b"\x00" else b.decode("utf-8", errors="ignore"))
             dates = DATE_RE.findall(t)
             if dates:
                 info["first_date"], info["last_date"] = min(dates), max(dates)

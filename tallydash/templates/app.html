@@ -233,6 +233,7 @@ function renderFiles(){
       <div class="loaded" style="${s.present?'display:block':''}">
         <div class="name">${esc(s.name||'')}</div>
         <div class="meta">${s.present? mb(s.size) + (s.company? ' · ' + esc(s.company):'') + (s.first_date? ` · vouchers ${d8(s.first_date)} to ${d8(s.last_date)}`:'') : ''}</div>
+        ${fileWarn(f.kind, s)}
         <div class="row"><span class="meta">Loaded ${esc((s.uploaded||'').replace('T',' '))}</span>
           <span><button class="link" onclick="pick('${f.kind}')">Replace</button>${f.kind==='closing'?` · <button class="link" onclick="removeFile('closing')">Remove</button>`:''}</span></div>
       </div></div>`;
@@ -260,6 +261,15 @@ function renderFiles(){
   }
 }
 
+function fileWarn(kind, s){
+  if (!s.present) return '';
+  const g = s.kind_guess, w = m => `<div class="meta" style="color:var(--red);margin-top:6px">${m}</div>`;
+  if (g === 'html') return w('This is an HTML report, not XML. Export again with File format = XML (Data Interchange).');
+  if (g === 'not xml') return w('This does not look like an XML export. Use File format = XML (Data Interchange).');
+  if (kind === 'txn' && g === 'masters') return w('This looks like a masters file, not transactions.');
+  if (kind !== 'txn' && g === 'transactions') return w('This looks like a transactions file, not masters.');
+  return '';
+}
 function pick(kind){ pickKind = kind; $('picker').value = ''; $('picker').click(); }
 $('picker').onchange = e => { const f = e.target.files[0]; if (f) upload(pickKind, f, document.querySelector(`.fcard[data-kind="${pickKind}"]`)); };
 

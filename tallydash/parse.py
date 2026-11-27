@@ -25,15 +25,38 @@ COMPANY_RE = re.compile(r'<SVCURRENTCOMPANY>([^<]+)</SVCURRENTCOMPANY>')
 
 
 def read_clean(path):
-    """Return the file as clean text (handles UTF-16 and UTF-8)."""
+    """Return the file as clean text (handles UTF-16 and UTF-8). Stops with a plain message on non-XML input."""
     with open(path, 'rb') as f:
         b = f.read()
+    name = os.path.basename(path)
+    fix = "In Tally, export again with File format = XML (Data Interchange)."
+    if not b.strip(b"\x00 \r\n\t\xff\xfe"):
+        raise SystemExit(f"{name} is empty. {fix}")
+    if b[:4] == b"PK\x03\x04":
+        raise SystemExit(f"{name} is an Excel (.xlsx) file, not an XML export. {fix}")
+    if b[:4] == b"\xd0\xcf\x11\xe0":
+        raise SystemExit(f"{name} is an old-format Excel file, not an XML export. {fix}")
+    if b[:4] == b"%PDF":
+        raise SystemExit(f"{name} is a PDF, not an XML export. {fix}")
     if b[:2] in (b'\xff\xfe', b'\xfe\xff'):
         s = b.decode('utf-16')
     elif len(b) > 3 and b[1:2] == b'\x00' and b[3:4] == b'\x00':
         s = b.decode('utf-16-le')          # UTF-16 without a BOM
     else:
         s = b.decode('utf-8-sig', errors='replace')
+    head = s[:2000].lstrip().lower()
+    if head.startswith('<html') or '<html' in head[:300] or head.startswith('<!doctype html'):
+        raise SystemExit(f"{os.path.basename(path)} is an HTML report, not an XML export. In Tally, export again with "
+                         "File format = XML (Data Interchange).")
+    if not head.startswith('<'):
+        raise SystemExit(f"{os.path.basename(path)} does not look like XML (Excel/ASCII/PDF?). In Tally, export again with "
+                         "File format = XML (Data Interchange).")
+    if '<tallymessage' not in s[:2_000_000].lower():
+        if '<dspvch' in s[:200_000].lower() or '<dspacc' in s[:200_000].lower():
+            raise SystemExit(f"{os.path.basename(path)} is a Tally report exported as XML, not data. Use Alt+E > Masters / "
+                             "Transactions (or Day Book > Export) with File format = XML (Data Interchange).")
+        raise SystemExit(f"{os.path.basename(path)} is XML but not a Tally data export (no TALLYMESSAGE). Use File format = "
+                         "XML (Data Interchange).")
     s = BAD_DEC.sub('', s)
     s = BAD_HEX.sub('', s)
     s = BAD_RAW.sub('', s)
@@ -43,8 +66,13 @@ def read_clean(path):
 
 
 def company_name(text):
-    m = COMPANY_RE.search(text)
-    return m.group(1).strip() if m else ''
+    """All distinct company names named in the export, joined with ' / '."""
+    names = []
+    for m in COMPANY_RE.finditer(text):
+        n = m.group(1).strip()
+        if n and n not in names:
+            names.append(n)
+    return " / ".join(names)
 
 
 def shard_text(s, n):
@@ -62,14 +90,24 @@ def shard_text(s, n):
 def _parse_xml(s):
     try:
         from lxml import etree
-        return etree.fromstring(s.encode('utf-8'), etree.XMLParser(huge_tree=True, recover=True))
+        root = etree.fromstring(s.encode('utf-8'), etree.XMLParser(huge_tree=True, recover=True))
     except ImportError:
         import xml.etree.ElementTree as ET
-        return ET.fromstring(s)
+        root = ET.fromstring(s)
+    if root is None:
+        raise ValueError("The file could not be read as XML. Export again with File format = XML (Data Interchange).")
+    return root
 
 
 def _local(tag):
-    return tag.split('}', 1)[1] if tag.startswith('{') else tag
+    """Drop Tally's default namespace but keep others visible (UDF:AMOUNT must not overwrite AMOUNT)."""
+    if tag.startswith('{'):
+        ns, local = tag[1:].split('}', 1)
+        return local if not ns or ns.lower() in ('', 'tallyudf_default') else ('UDF:' + local if 'udf' in ns.lower() else local)
+    return tag
+
+
+SINGLE = {'AMOUNT', 'DATE', 'LEDGERNAME', 'VOUCHERTYPENAME', 'GUID', 'OPENINGBALANCE', 'PARENT', 'BILLTYPE'}
 
 
 def flatten_text(s):
@@ -89,9 +127,11 @@ def flatten_text(s):
         return any(is_el(c) for c in e)
 
     def simple_list(e):
-        """A .LIST whose children are all leaf elements with one tag -> store as 'a | b'."""
-        if not _local(e.tag).upper().endswith('.LIST'):
+        """NAME.LIST holding only <NAME> leaves -> store as 'a | b'. Other lists become child tables."""
+        t = _local(e.tag)
+        if not t.upper().endswith('.LIST'):
             return None
+        base = t[:-5]
         names = set()
         for c in e:
             if not is_el(c):
@@ -99,7 +139,7 @@ def flatten_text(s):
             if has_el(c):
                 return None
             names.add(_local(c.tag))
-        return names.pop() if len(names) == 1 else None
+        return base if names == {base} else None
 
     def add(e, name, pid, rid):
         t = tbl(name)
@@ -112,7 +152,12 @@ def flatten_text(s):
 
         def setv(k, v):
             t['cols'][k] = 1
-            rec[k] = rec[k] + ' | ' + v if k in rec else v
+            if k in rec:
+                if k.upper() in SINGLE:
+                    return            # never merge two amounts/dates/names into one text
+                rec[k] = rec[k] + ' | ' + v
+            else:
+                rec[k] = v
 
         for k, v in e.attrib.items():
             if v:

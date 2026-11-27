@@ -25,7 +25,9 @@ If you could not export closing masters (e.g. Tally.ERP 9), do checks 1 to 6 plu
 |---|---|---|
 | Closing ledgers differ | Files exported for different dates, or entries posted between exports | Export all three files again in one sitting for the same date |
 | Profit differs, ledgers match | Closing stock | Check Tally's Stock Summary value against the closing stock in the app notes; enter month-end values in settings |
-| Sales lower than Tally | A sales voucher type whose base is not in `accounting_voucher_bases` | See `Excluded_Vouchers`; add the base type in settings |
+| Sales lower than Tally | A voucher type left out | Open the *How each voucher type was treated* check; add the type to `include_voucher_types` in settings |
+| *Opening and closing masters agree on ledgers with no entries* fails | Closing masters exported with *Export closing balance as opening balance* = No, or for another date | Re-export the closing masters with Yes and your as-at date |
+| Opening difference equals Tally's *Unadjusted Forex Gain/Loss* | Forex openings; Tally keeps that rounding outside ledgers | Set `accept_opening_difference` in settings to that amount |
 | Something in the wrong P&L line | Custom group placed by nature flags | Add it to `group_map` in settings |
 | Ageing differs for a party | On Account / unmatched receipts | That is the "ageing gap" check; fix the allocation in Tally |
 

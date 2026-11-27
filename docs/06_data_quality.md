@@ -27,14 +27,18 @@ Every finding comes with the list behind it: in the app (first 50 rows), and in 
 | Same company in every file | Critical | Opening masters from one company, vouchers from another. |
 | Closing masters loaded | Warning | Without them nothing proves the numbers match Tally. |
 | Transactions run up to the as-at date | Warning | Transactions export period shorter than the closing date: recent entries missing. |
+| All vouchers fall in the financial year | Warning | Vouchers from another year in the file. The year is taken from settings, the as-at date, or the year holding most vouchers (never from one stray voucher). |
 | Every month has vouchers | Warning | Wrong export period, or books not written for a month. |
 | Vouchers left out of the figures | Info | Cancelled, optional, orders, memos, post-dated. Listed so you can see nothing real was dropped. |
+| How each voucher type was treated | Info | Every voucher type with the predefined type it traces to, whether it was counted, and the value left out. This is where a custom type like "GST Service" shows up. |
+| Every voucher type is found in the masters export | Critical when the guessed types carry amounts | Voucher type master missing, so types were judged by name only. |
+| No voucher type with posted amounts is left out on a guess | Warning | A type dropped by name or by a setting while its vouchers carry ledger amounts. |
 
 ## 2. Opening position
 
 | Check | Severity | What it catches |
 |---|---|---|
-| Opening trial balance nets to zero | Critical | Ledger openings + opening stock must net to zero. A difference flows straight into the balance sheet. |
+| Opening trial balance nets to zero | Critical (warning when forex openings exist) | Ledger openings + opening stock must net to zero. With foreign-currency openings, Tally keeps the rupee rounding outside ledgers as *Unadjusted Forex Gain/Loss*; if the difference equals that line, accept it with `accept_opening_difference`. |
 | Opening balances in foreign currency | Warning | Openings stored as `$X @ rate = ₹Y`. A wrong stored rate is the usual cause of an opening difference. |
 | Income and expense ledgers open at zero | Warning | Opening masters exported as on the wrong date or without "closing balance as opening". The tool moves any such balance into Profit & Loss A/c so the P&L stays clean, and tells you. |
 | Opening bills add up to opening balances | Warning | A party's opening bill-wise details do not total its opening balance. The gap has no date and cannot be aged. |
@@ -44,11 +48,12 @@ Every finding comes with the list behind it: in the app (first 50 rows), and in 
 
 | Check | Severity | What it catches |
 |---|---|---|
+| Every amount could be read | Critical | An amount text the tool could not parse (it would otherwise count as zero). Formats handled: commas, Dr/Cr, (-), Rs./₹, forex "$X @ rate = ₹Y". |
 | Every voucher balances | Critical | A voucher whose debits and credits differ after reading all three places Tally stores postings. |
 | Total debits equal total credits | Critical | The double-entry test over the year. |
 | Every ledger in vouchers exists in masters | Critical | Masters exported as "accounting masters" only, or before new ledgers were created. |
 | Voucher numbers are unique within each voucher type | Warning | Duplicate invoice numbers: a GST and audit issue, often a double entry. |
-| Vouchers read through the fallback rule | Info | Transparency on vouchers with both invoice and accounting views. |
+| Vouchers stored in two views read once | Info | Some vouchers carry the same postings in the accounting view and the invoice view. One complete, balanced set is used so nothing is counted twice. |
 
 ## 4. Closing reconciliation with Tally (needs closing masters)
 
@@ -58,6 +63,9 @@ This is the strongest test. For every balance sheet ledger:
 
 | Check | Severity | What it catches |
 |---|---|---|
+| Opening and closing masters agree on ledgers with no entries | Critical | A ledger with no entries this year must close where it opened. If many differ, a masters file was exported wrongly: usually the closing file with *Export closing balance as opening balance* = No, which carries balances from the start of the books. Checked first so you fix the export before chasing ledger differences. |
+| Closing masters differ from opening masters where entries were made | Critical | Closing masters exported for the opening date: ledgers with entries show no movement. |
+| No left-out voucher type is counted by Tally | Critical | If adding a left-out type's postings makes the closing balances agree with Tally, Tally counts that type. Names the type to add to `include_voucher_types`. This is the safety net for unusual custom types. |
 | Ledger closing balances match Tally | Critical | Any ledger where the rebuilt closing differs from Tally's by ₹1 or more. Shows opening, debit, credit, computed, Tally and difference per ledger. |
 | Profit matches Tally | Critical | Net profit after stock change must equal the profit Tally carried into Profit & Loss A/c. If ledgers match but profit does not, closing stock is the usual cause. |
 | Tally's closing trial balance nets to zero | Warning | If Tally's own closing does not net, the problem is inside Tally (forex, opening difference), not this tool. |
@@ -97,6 +105,10 @@ When closing masters are loaded, the dashboard ages receivables and payables fro
 | Every ledger maps to a predefined Tally group | Warning | A ledger under a primary group you created, which the tool could only place in "other balance sheet items". Fix with `group_map` in settings. |
 | Ledgers placed using group nature flags | Info | Custom income/expense primary groups placed using Tally's own nature flags. |
 | Active parties have a GSTIN in masters | Info | For registered parties, a missing GSTIN costs input credit and breaks GSTR reconciliation. |
+| Ledgers kept their group during the year | Warning | Ledger moved to another group mid-year. The current grouping (closing masters) is used, as in Tally's own reports. |
+| Ledger names match across files | Info | Ledgers renamed during the year (matched by Tally GUID) and names differing only in case or spacing. |
+| Customer, vendor and bank ledgers sit in the right groups | Warning | Ledgers with bill-wise details, a GSTIN or bank details outside Sundry Debtors/Creditors or Bank Accounts. |
+| Profit & Loss A/c identified | Info | Which ledger holds prior-year profit, also when renamed (via its reserved name). |
 | Vouchers carry a narration | Info | The audit trail; flags if more than 10% of vouchers have none (journals listed first). |
 
 ---

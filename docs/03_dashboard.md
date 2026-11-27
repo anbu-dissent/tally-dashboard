@@ -26,7 +26,7 @@ A voucher is **left out** (and listed in the workbook's `Excluded_Vouchers` shee
 | Dated after the as-at date | Post-dated entries |
 | Outside the financial year | Export one FY at a time |
 
-Voucher types are resolved to their base type through the voucher-type master, so a custom "GST Sales" type is treated as Sales. The accepted base types are listed in `accounting_voucher_bases` in the settings.
+Custom voucher types ("GST Service", "Tax Invoice", "Export Sales") are traced to Tally's predefined type through the voucher type master, including renamed predefined types (via their reserved name). The rule is inclusive: **only** orders, delivery/receipt notes, rejections, stock and manufacturing journals, physical stock, material in/out, memorandum, reversing journals and attendance are left out; every other type is counted, whatever it is called. If the voucher type master is missing, types are judged by name and a warning says so. The *How each voucher type was treated* check lists every type with what was done and why; `include_voucher_types` / `exclude_voucher_types` in settings override it.
 
 ## 3. Ledger lines (the GL)
 

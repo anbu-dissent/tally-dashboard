@@ -14,6 +14,8 @@ import collections
 import datetime as dt
 import json
 import os
+import re
+import unicodedata
 
 # ------------------------------------------------------------------ config --
 DEFAULT_CONFIG = {
@@ -25,8 +27,8 @@ DEFAULT_CONFIG = {
     "group_map": {},             # {"My Custom Group": "indirect_exp"} - overrides classification
     "ledger_map": {},            # {"Some Ledger": "bank"} - overrides for single ledgers
     "closing_stock": {},         # {"2026-04": 1250000.00, ...} month-end stock value, if you value stock
-    "accounting_voucher_bases": ["Sales", "Purchase", "Payment", "Receipt", "Contra", "Journal",
-                                  "Credit Note", "Debit Note", "Payroll"],
+    "include_voucher_types": [],  # voucher type names to always include, e.g. ["Proforma Journal"]
+    "exclude_voucher_types": [],  # voucher type names to always leave out
     "top_n": 10,
 }
 
@@ -78,15 +80,26 @@ RESERVED = {
     "suspense a/c": "suspense",
 }
 
-NON_ACCOUNTING_HINTS = ("order", "delivery note", "receipt note", "memorandum", "memo",
-                        "stock journal", "physical stock", "rejection", "material in",
-                        "material out", "job work", "reversing journal", "attendance")
+# Base voucher types that never post to the books. Everything else is treated as
+# accounting, so custom types ("GST Service", "Tax Invoice", "Export Sales") are
+# included automatically whatever their parent is called.
+NON_ACCOUNTING_BASES = {
+    "sales order", "purchase order", "delivery note", "receipt note", "rejections in", "rejections out",
+    "rejection in", "rejection out", "stock journal", "manufacturing journal", "physical stock",
+    "material in", "material out", "job work in order", "job work out order", "memorandum",
+    "reversing journal", "attendance",
+}
+# Used only when a voucher type cannot be traced to a base type (voucher type master missing)
+NON_ACCOUNTING_HINTS = ("sales order", "purchase order", "delivery note", "receipt note", "rejection",
+                        "stock journal", "manufacturing journal", "physical stock", "material in",
+                        "material out", "job work", "memorandum", "reversing journal", "attendance",
+                        "challan", "proforma", "pro forma", "quotation", "estimate")
 
 GL_TABLES = [
     ("ALLLEDGERENTRIES", "VOUCHER.ALLLEDGERENTRIES"),
     ("LEDGERENTRIES", "VOUCHER.LEDGERENTRIES"),
     ("ITEM ACCOUNTING ALLOC", "VOUCHER.ALLINVENTORYENTRIES.ACCOUNTINGALLOCATIONS"),
-    ("ITEM ACCOUNTING ALLOC", "VOUCHER.INVENTORYENTRIES.ACCOUNTINGALLOCATIONS"),
+    ("ITEM ACCOUNTING ALLOC (INV)", "VOUCHER.INVENTORYENTRIES.ACCOUNTINGALLOCATIONS"),
 ]
 
 
@@ -100,22 +113,37 @@ def load_config(path):
 
 
 # ----------------------------------------------------------------- helpers --
+NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
+UNPARSED = []        # amount texts that could not be read in the current run
+
+
 def inr(v):
-    """Tally amount text -> float in Tally sign. Forex text '$X @ r/$ = Rs Y' -> Y."""
+    """Tally amount text -> float in Tally sign (Dr negative).
+
+    Handles '1,234.50', '-1234.50', '1234.50 Dr', '(-)1234', 'Rs. 1234', '₹ 1234' and forex text
+    '$36556.32 @ ₹ 87/$ = ₹ 3180399.84' (or '= -₹ ...'): the rupee value after the last '=' is used,
+    with the sign taken from either side.
+    """
     if v is None:
         return 0.0
-    v = str(v).strip()
-    if not v:
+    t = str(v).strip()
+    if not t:
         return 0.0
-    if "=" in v:
-        v = v.split("=")[-1]
-    neg = v.startswith("-") or v.endswith("Dr")
-    v = "".join(ch for ch in v if ch.isdigit() or ch in ".-")
-    try:
-        x = float(v) if v not in ("", "-", ".") else 0.0
-    except ValueError:
+    whole = t
+    if "=" in t:
+        t = t.rsplit("=", 1)[1]
+    m = NUM_RE.search(t.replace("Rs.", " ").replace("I\u20b9", " "))
+    if not m:
+        if any(ch.isdigit() for ch in whole):
+            UNPARSED.append(whole)
         return 0.0
-    return -abs(x) if neg else x
+    x = float(m.group(0).replace(",", ""))
+    neg_right = "-" in t[:m.start()] or t.rstrip().lower().endswith("dr")
+    neg_left = whole.lstrip().startswith("-") or whole.lstrip().startswith("(-)")
+    neg = neg_right or (neg_left and "=" in whole and "-" not in t)
+    if "=" not in whole:
+        neg = neg_right or neg_left
+    return -x if neg else x
 
 
 def d8(s):
@@ -150,15 +178,17 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
     own closing balance. It is used only to check the numbers, never to make them.
     """
     cfg = cfg or dict(DEFAULT_CONFIG)
+    UNPARSED.clear()
     warnings = []
     notes = []
     company = cfg.get("company_name") or company or "Company"
 
     # ---- groups and classification (closing master adds groups created during the year)
+    # the closing masters describe the current structure, which is what Tally's own reports use
     G = {r["@NAME"]: r for r in rows(M, "GROUP") if r.get("@NAME")}
     if MC:
         for r in rows(MC, "GROUP"):
-            if r.get("@NAME") and r["@NAME"] not in G:
+            if r.get("@NAME"):
                 G[r["@NAME"]] = r
     gmap = {k.lower(): v for k, v in cfg.get("group_map", {}).items()}
     lmap = {k.lower(): v for k, v in cfg.get("ledger_map", {}).items()}
@@ -196,15 +226,29 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
     led_rows = [r for r in rows(M, "LEDGER") if r.get("@NAME")]
     LED = {r["@NAME"]: r for r in led_rows}
     LEDC = {r["@NAME"]: r for r in rows(MC, "LEDGER") if r.get("@NAME")} if MC else {}
+    # ledgers renamed during the year: same GUID, new name -> carry the opening under the current name
+    renamed = []
+    if LEDC:
+        cg = {r.get("GUID"): n for n, r in LEDC.items() if r.get("GUID")}
+        for n in list(LED):
+            g = LED[n].get("GUID")
+            if g and g in cg and cg[g] != n and cg[g] not in LED:
+                LED[cg[g]] = dict(LED.pop(n), **{"@NAME": cg[g]})
+                renamed.append((n, cg[g]))
+    rename_map = dict(renamed)
     new_in_year = sorted(n for n in LEDC if n not in LED)
     for n in new_in_year:                       # created after the opening date: opening = 0
         LED[n] = dict(LEDC[n], OPENINGBALANCE="")
     ledger_meta = {}
+    regrouped = []
     for name, r in LED.items():
-        parent = r.get("PARENT", "")
+        parent = (LEDC.get(name) or {}).get("PARENT") or r.get("PARENT", "")
+        if LEDC.get(name) and (r.get("PARENT") or "") != parent and name not in new_in_year:
+            regrouped.append((name, r.get("PARENT") or "", parent))
+        res = (r.get("@RESERVEDNAME") or (LEDC.get(name) or {}).get("@RESERVEDNAME") or "").strip().lower()
         if name.lower() in lmap:
             b, anchor, how = lmap[name.lower()], parent, "override"
-        elif name.lower() == "profit & loss a/c":
+        elif name.strip().lower() == "profit & loss a/c" or res == "profit & loss a/c":
             b, anchor, how = "pl_ac", "", "predefined ledger"
         else:
             b, anchor, how = classify_group(parent)
@@ -246,6 +290,23 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
             ledger_meta[pl_ac_name]["opening"] += ob
             ledger_meta[n]["opening"] = 0.0
 
+    def norm(x):
+        return " ".join(unicodedata.normalize("NFC", x or "").split()).casefold()
+    NL = {norm(n): n for n in ledger_meta}
+    name_fixes = collections.Counter()
+
+    def canon(name):
+        """Ledger name in vouchers -> name in masters (handles renames, spacing and case)."""
+        if name in ledger_meta:
+            return name
+        if name in rename_map:
+            return rename_map[name]
+        k = NL.get(norm(name))
+        if k:
+            name_fixes[(name, k)] += 1
+            return k
+        return name
+
     def meta(name):
         if name not in ledger_meta:
             ledger_meta[name] = {"parent": "", "primary": "(not in master)", "bucket": "unknown", "statement": "BS",
@@ -253,40 +314,78 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
                                  "gstin": "", "pan": "", "classified_by": "missing"}
         return ledger_meta[name]
 
-    # ---- voucher types: which vouchers are accounting vouchers
-    VT = {r["@NAME"]: r for r in rows(M, "VOUCHERTYPE") if r.get("@NAME")}
-    bases = {b.lower() for b in cfg["accounting_voucher_bases"]}
+    # ---- voucher types: which vouchers post to the books
+    VT = {}
+    for r in rows(M, "VOUCHERTYPE") + (rows(MC, "VOUCHERTYPE") if MC else []):
+        if r.get("@NAME") and r["@NAME"] not in VT:
+            VT[r["@NAME"]] = r
+    VTL = {k.strip().lower(): v for k, v in VT.items()}
+    inc_types = {x.strip().lower() for x in cfg.get("include_voucher_types") or []}
+    exc_types = {x.strip().lower() for x in cfg.get("exclude_voucher_types") or []}
 
     def base_type(name):
-        seen = set()
-        n = name
-        while n in VT and n not in seen:
-            seen.add(n)
-            p = VT[n].get("PARENT", "")
-            if not p or p == n or p.lower() == "primary":
-                break
+        """Walk the voucher type's parents to Tally's predefined type. Returns (base, how)."""
+        seen, n = set(), (name or "").strip()
+        while n.lower() in VTL and n.lower() not in seen:
+            seen.add(n.lower())
+            r = VTL[n.lower()]
+            res = (r.get("@RESERVEDNAME") or r.get("RESERVEDNAME") or "").strip()
+            if res:
+                return res, "voucher type master"
+            p = (r.get("PARENT") or "").strip()
+            if not p or p.lower() in (n.lower(), "primary"):
+                return n, "voucher type master"
             n = p
-        return n
+        return (n, "voucher type master") if seen else (name or "", "name only")
 
-    def is_accounting(vtype):
-        if VT and vtype in VT:
-            return base_type(vtype).lower() in bases
-        low = (vtype or "").lower()
-        return not any(h in low for h in NON_ACCOUNTING_HINTS)
+    vt_cache = {}
+
+    def classify_vtype(vtype):
+        """Returns (include?, base, how)."""
+        if vtype in vt_cache:
+            return vt_cache[vtype]
+        low = (vtype or "").strip().lower()
+        base, how = base_type(vtype)
+        if low in inc_types:
+            out = (True, base, "settings: include")
+        elif low in exc_types:
+            out = (False, base, "settings: exclude")
+        elif how == "voucher type master":
+            out = (base.strip().lower() not in NON_ACCOUNTING_BASES, base, how)
+        else:
+            out = (not any(h in low for h in NON_ACCOUNTING_HINTS), base, "name only")
+        vt_cache[vtype] = out
+        return out
 
     # ---- vouchers
     V = {r["_ID"]: r for r in rows(T, "VOUCHER")}
     if not V:
         raise SystemExit("No vouchers found in the transactions file. Check the export (see docs/01_export_from_tally.md).")
     all_dates = sorted(d for d in (d8(v.get("DATE")) for v in V.values()) if d)
+    m0 = int(cfg.get("fy_start_month", 4))
+
+    def fy_of(d):
+        return dt.date(d.year if d.month >= m0 else d.year - 1, m0, 1)
+
+    if not as_at and cfg.get("as_at"):
+        as_at = dt.date.fromisoformat(cfg["as_at"])
     if cfg.get("fy_start"):
-        fy0 = dt.date.fromisoformat(cfg["fy_start"])
+        fy0, fy_source = dt.date.fromisoformat(cfg["fy_start"]), "settings"
+    elif as_at:
+        fy0, fy_source = fy_of(as_at), "as-at date"
     else:
-        d0 = all_dates[0]
-        m0 = int(cfg.get("fy_start_month", 4))
-        fy0 = dt.date(d0.year if d0.month >= m0 else d0.year - 1, m0, 1)
+        # the FY holding most vouchers (a stray prior-year voucher must not move the year)
+        counts = collections.Counter(fy_of(d) for d in all_dates)
+        fy0 = max(counts, key=lambda k: (counts[k], k))
+        fy_source = "most vouchers"
     fy1 = dt.date(fy0.year + 1, fy0.month, 1) - dt.timedelta(days=1)
-    as_at = as_at or (dt.date.fromisoformat(cfg["as_at"]) if cfg.get("as_at") else dt.date.today())
+    as_at_source = "given"
+    if not as_at:
+        # default: last voucher date in the year (not today), so a stale export is not aged to today
+        live = [d8(v.get("DATE")) for v in V.values() if d8(v.get("DATE")) and not yes(v.get("ISCANCELLED"))]
+        live = [d for d in live if fy0 <= d <= fy1] or live
+        upto = [d for d in live if d <= dt.date.today()] or live or all_dates
+        as_at, as_at_source = max(upto), "last voucher date"
     as_at = min(as_at, fy1)
 
     by_root = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -294,13 +393,31 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
         for e in rows(T, tab):
             by_root[e["_ROOT_ID"]][src].append(e)
 
+    def pick_lines(parts):
+        """Choose the posting set Tally uses for this voucher. Returns (lines, net, how)."""
+        A = [("ALLLEDGERENTRIES", e) for e in parts.get("ALLLEDGERENTRIES", [])]
+        alloc = parts.get("ITEM ACCOUNTING ALLOC") or parts.get("ITEM ACCOUNTING ALLOC (INV)") or []
+        Bset = [("LEDGERENTRIES", e) for e in parts.get("LEDGERENTRIES", [])] + [("ITEM ACCOUNTING ALLOC", e) for e in alloc]
+        net = lambda L: sum(inr(e.get("AMOUNT")) for _, e in L)
+        okA, okB = A and abs(net(A)) <= 0.5, Bset and abs(net(Bset)) <= 0.5
+        if okA and okB:
+            return A, net(A), "dual"
+        if okA:
+            return A, net(A), "A"
+        if okB:
+            return Bset, net(Bset), "B"
+        C = A + Bset
+        return C, net(C), "C"
+
     included, excluded = [], []
     gl = []
     fallback = 0
     unbalanced = []
+    exc_moves = collections.defaultdict(lambda: collections.defaultdict(float))   # vtype -> ledger -> Dr
     for vid, v in sorted(V.items(), key=lambda kv: (d8(kv[1].get("DATE")) or dt.date.min, kv[0])):
         d = d8(v.get("DATE"))
         vtype = v.get("VOUCHERTYPENAME") or v.get("@VCHTYPE") or ""
+        parts = by_root.get(vid, {})
         reason = None
         if d is None:
             reason = "no date"
@@ -308,9 +425,11 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
             reason = "cancelled"
         elif yes(v.get("ISDELETED")):
             reason = "deleted"
+        elif yes(v.get("ISVOID")):
+            reason = "void"
         elif yes(v.get("ISOPTIONAL")):
             reason = "optional"
-        elif not is_accounting(vtype):
+        elif not classify_vtype(vtype)[0]:
             reason = "non-accounting voucher type"
         elif d < fy0:
             reason = "before FY start"
@@ -318,23 +437,22 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
             reason = "after FY end"
         elif d > as_at:
             reason = "after as-at date (post-dated)"
-        parts = by_root.get(vid, {})
+        lines, net, how = pick_lines(parts)
+        if not reason and not any(abs(inr(e.get("AMOUNT"))) > 0 for _, e in lines):
+            reason = "no ledger amounts"
         if reason:
             excluded.append((vid, d, vtype, v.get("VOUCHERNUMBER"), reason))
+            if reason == "non-accounting voucher type" and d and fy0 <= d <= as_at:
+                for _, e in lines:
+                    exc_moves[vtype][canon((e.get("LEDGERNAME") or "").strip())] += -inr(e.get("AMOUNT"))
             continue
-        lines = [(src, e) for src in ("ALLLEDGERENTRIES", "LEDGERENTRIES", "ITEM ACCOUNTING ALLOC") for e in parts.get(src, [])]
-        net = sum(inr(e.get("AMOUNT")) for _, e in lines)
-        if abs(net) > 0.5 and parts.get("ALLLEDGERENTRIES"):
-            alone = sum(inr(e.get("AMOUNT")) for e in parts["ALLLEDGERENTRIES"])
-            if abs(alone) <= 0.5:
-                lines = [("ALLLEDGERENTRIES", e) for e in parts["ALLLEDGERENTRIES"]]
-                net = alone
-                fallback += 1
+        if how == "dual":
+            fallback += 1
         if abs(net) > 0.5:
             unbalanced.append((vid, d, vtype, v.get("VOUCHERNUMBER"), round(-net, 2)))
         included.append(vid)
         for src, e in lines:
-            led = (e.get("LEDGERNAME") or "").strip()
+            led = canon((e.get("LEDGERNAME") or "").strip())
             amt = -inr(e.get("AMOUNT"))
             if not led or amt == 0:
                 continue
@@ -490,17 +608,30 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
                 return name
         return ">365"
 
+    def norm_billtype(t):
+        k = " ".join(t.lower().replace(".", " ").split())
+        if k.startswith("agst") or k.startswith("against"):
+            return "Agst Ref"
+        if k.startswith("new"):
+            return "New Ref"
+        if k.startswith("on acc"):
+            return "On Account"
+        if k.startswith("adv"):
+            return "Advance"
+        return t
+
     def master_bills(MM):
         lid_ = {r["_ID"]: r["@NAME"] for r in rows(MM, "LEDGER") if r.get("@NAME")}
         out = []
         for b in rows(MM, "LEDGER.BILLALLOCATIONS"):
             led = lid_.get(b.get("_PARENT_ID"))
             if led:
+                led = rename_map.get(led, led)
                 out.append([led, b.get("NAME") or "(no ref)", "Opening" + (" (Advance)" if yes(b.get("ISADVANCE")) else ""),
                             d8(b.get("BILLDATE")), -inr(b.get("OPENINGBALANCE")), "master"])
         return out
 
-    bills = [[l, r, t, d or fy0, a, s_] for l, r, t, d, a, s_ in master_bills(M)]   # ledger, ref, type, date, Dr+, source
+    bills = [list(x) for x in master_bills(M)]   # ledger, ref, type, date (None = undated), Dr+, source
     inc = set(included)
     for tab, parent in [("VOUCHER.ALLLEDGERENTRIES.BILLALLOCATIONS", "VOUCHER.ALLLEDGERENTRIES"),
                         ("VOUCHER.LEDGERENTRIES.BILLALLOCATIONS", "VOUCHER.LEDGERENTRIES")]:
@@ -510,9 +641,9 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
                 continue
             e = P.get(b["_PARENT_ID"], {})
             v = V[b["_ROOT_ID"]]
-            btype = b.get("BILLTYPE") or ""
-            name = "(On Account)" if btype.lower() == "on account" else (b.get("NAME") or "(no ref)")
-            bills.append([e.get("LEDGERNAME") or "", name, btype, d8(v.get("DATE")), -inr(b.get("AMOUNT")), "voucher"])
+            btype = norm_billtype(b.get("BILLTYPE") or "")
+            name = "(On Account)" if btype == "On Account" else (b.get("NAME") or "(no ref)")
+            bills.append([canon((e.get("LEDGERNAME") or "").strip()), name, btype, d8(v.get("DATE")), -inr(b.get("AMOUNT")), "voucher"])
 
     def net_bills(src):
         per = collections.defaultdict(lambda: {"amount": 0.0, "date": None, "types": set()})
@@ -549,7 +680,7 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
                     continue
                 allocated += a
                 if ref == "(On Account)" or rec["date"] is None:
-                    pb[UNALLOC] += a
+                    pb[UNALLOC] += a      # undated opening bills cannot be aged
                 else:
                     pb[bucket_of((as_at - rec["date"]).days)] += a
             pb[UNALLOC] += close - allocated
@@ -588,6 +719,9 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
             if mt["bucket"] == "pl_ac" and carried:
                 expected = ours - profit_ytd
                 note = "includes current period profit (Tally carries it into Profit & Loss A/c)"
+            elif mt["bucket"] == "stock" and not stock_from_items and theirs is not None:
+                expected = theirs
+                note = "closing stock ledger: value entered in Tally, used as closing stock"
             if theirs is None:
                 note = "not in closing masters" if abs(ours) >= 0.5 else note
                 theirs = 0.0
@@ -620,6 +754,10 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
         row = bs.setdefault(mt["bucket"], {"label": BUCKETS[mt["bucket"]][1], "opening": 0.0, "closing": 0.0})
         row["opening"] += t["opening"]
         row["closing"] += t["closing"]
+    od_ = sum(mt["opening"] for mt in ledger_meta.values()) + (opening_stock if stock_from_items else 0.0)
+    if abs(od_) >= 1:
+        bs["opening_diff"] = {"label": "Opening difference (Tally: Difference in opening balances / Unadjusted forex)",
+                              "opening": -od_, "closing": -od_}
     if stock_from_items and (opening_stock or cs):
         bs["stock_items"] = {"label": "Closing stock (stock items)", "opening": opening_stock,
                              "closing": cs.get(months[-1], opening_stock) if months else opening_stock}
@@ -672,8 +810,25 @@ def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None)
         "_fallback": fallback, "_per_v": per_v, "_cfg": cfg, "_fy0": fy0, "_as_at": as_at,
     }
     B["_companies"] = companies or {}
-    B["_vbase"] = {vid: (base_type(V[vid].get("VOUCHERTYPENAME") or "") if VT else (V[vid].get("VOUCHERTYPENAME") or ""))
-                   for vid in included}
+    B.update({"_renamed": renamed, "_regrouped": regrouped, "_name_fixes": dict(name_fixes), "_exc_moves": exc_moves,
+              "_fy_source": fy_source, "_unparsed": list(UNPARSED), "_led_raw": LED, "_pl_ac_name": pl_ac_name})
+    B["_vbase"] = {vid: classify_vtype(V[vid].get("VOUCHERTYPENAME") or V[vid].get("@VCHTYPE") or "")[1] for vid in V}
+    # voucher type summary: how every type was treated, with counts and amounts
+    vts = collections.OrderedDict()
+    inc_set = set(included)
+    for vid, v in V.items():
+        vt = v.get("VOUCHERTYPENAME") or v.get("@VCHTYPE") or ""
+        ok, base, how = classify_vtype(vt)
+        rec = vts.setdefault(vt, {"type": vt, "base": base, "how": how, "treated_as": "included" if ok else "left out",
+                                  "used": 0, "left_out": 0, "amount_left_out": 0.0})
+        if vid in inc_set:
+            rec["used"] += 1
+        else:
+            rec["left_out"] += 1
+            parts = by_root.get(vid, {})
+            rec["amount_left_out"] += sum(abs(inr(e.get("AMOUNT"))) for src in parts for e in parts[src]) / 2
+    B["_vtypes"] = list(vts.values())
+    B["_as_at_source"] = as_at_source
     from .quality import run_checks
     run_checks(B, T, M, MC)
     return B

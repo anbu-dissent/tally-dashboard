@@ -89,3 +89,47 @@ class SampleCompany(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CustomisedTally(unittest.TestCase):
+    """Regressions from real-company testing and the customisation stress test."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _rw(self, name, fn):
+        with open(os.path.join(S, name), "rb") as f:
+            t = fn(f.read().decode("utf-16"))
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as f:
+            f.write(b"\xff\xfe" + t.encode("utf-16-le"))
+        return p
+
+    def test_custom_voucher_type_with_blank_parent_is_counted(self):
+        import re
+        txn = self._rw("Transactions.xml", lambda t: t.replace("GST Sales", "GST Service"))
+        vt = lambda t: re.sub(r'<VOUCHERTYPE NAME="GST Sales" RESERVEDNAME="">(<GUID>[^<]*</GUID>)<PARENT>Sales</PARENT>',
+                              r'<VOUCHERTYPE NAME="GST Service" RESERVEDNAME="">\1<PARENT></PARENT>', t)
+        op, cl = self._rw("Masters_Opening.xml", vt), self._rw("Masters_Closing.xml", vt)
+        B = run(txn, op, os.path.join(self.tmp, "o"), closing=cl, config_path="", as_at=AS_AT, shards=2, log=quiet, excel=False)["books"]
+        st = {c["id"]: c["status"] for c in B["checks"]}
+        self.assertEqual(st["closing_ledgers"], "pass")
+        self.assertEqual(st["closing_profit"], "pass")
+
+    def test_html_export_is_rejected_plainly(self):
+        p = os.path.join(self.tmp, "DayBook.html")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write('<HTML charset="utf-16"><BODY><TABLE><TR><TD>Day Book</TD></TR></TABLE></BODY></HTML>')
+        with self.assertRaises(SystemExit) as cm:
+            run(p, OPEN, os.path.join(self.tmp, "o"), config_path="", log=quiet, excel=False)
+        self.assertIn("HTML", str(cm.exception))
+
+    def test_amount_formats(self):
+        from tallydash.model import inr
+        self.assertEqual(inr("Rs. 8200.00"), 8200.0)
+        self.assertEqual(inr("-$100 @ ₹82/$ = ₹ 8200"), -8200.0)
+        self.assertEqual(inr("1,234.50 Dr"), -1234.5)
+        self.assertEqual(inr("$0.00 @ I₹ /$ = -I₹ 202378.00"), -202378.0)

@@ -13,17 +13,11 @@
   "_ledger_map": "Override classification for one ledger, e.g. {\"Director Current A/c\": \"loans\"}.",
   "closing_stock": {},
   "_closing_stock": "Month-end stock value, e.g. {\"2026-04\": 1250000}. The last month is read from the closing masters automatically; add earlier months for an accurate monthly gross profit.",
-  "accounting_voucher_bases": [
-    "Sales",
-    "Purchase",
-    "Payment",
-    "Receipt",
-    "Contra",
-    "Journal",
-    "Credit Note",
-    "Debit Note",
-    "Payroll"
-  ],
-  "_accounting_voucher_bases": "Base voucher types that affect the books. Custom types are resolved to their base type through the voucher type master.",
-  "top_n": 10
+  "top_n": 10,
+  "include_voucher_types": [],
+  "_include_voucher_types": "Voucher type names to always count, if a check shows one was left out wrongly.",
+  "exclude_voucher_types": [],
+  "_exclude_voucher_types": "Voucher type names to always leave out. By default only orders, delivery/receipt notes, stock journals, memorandum, reversing journals and attendance are left out; every other type, custom ones included, is counted.",
+  "accept_opening_difference": 0,
+  "_accept_opening_difference": "If the opening difference equals Tally's 'Unadjusted Forex Gain/Loss' or 'Difference in opening balances', enter that amount (Dr +) to accept it."
 }
