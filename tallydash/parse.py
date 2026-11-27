@@ -1,0 +1,224 @@
+"""Read and flatten Tally XML exports into tables.
+
+Tally exports are UTF-16 XML with control-character entities (&#4; etc.) that
+break normal XML parsers. We clean them, split the transactions file into
+shards on <TALLYMESSAGE> boundaries, parse shards in parallel processes, then
+merge the shards back with consistent ids.
+
+Every XML element becomes a row in a table named after its path, e.g.
+  VOUCHER                         one row per voucher
+  VOUCHER.ALLLEDGERENTRIES        one row per ledger line
+  VOUCHER.ALLLEDGERENTRIES.BILLALLOCATIONS
+Each row carries _ID (row number in its table), _PARENT_ID (row in the parent
+table) and _ROOT_ID (row in the top-level table, e.g. the voucher).
+"""
+import collections
+import concurrent.futures as cf
+import os
+import pickle
+import re
+
+BAD_DEC = re.compile(r'&#0*([0-8]|1[124-9]|2[0-9]|3[01]);')
+BAD_HEX = re.compile(r'&#x0*([0-8]|[bcBC]|1[0-9a-fA-F]);')
+BAD_RAW = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]')
+COMPANY_RE = re.compile(r'<SVCURRENTCOMPANY>([^<]+)</SVCURRENTCOMPANY>')
+
+
+def read_clean(path):
+    """Return the file as clean text (handles UTF-16 and UTF-8)."""
+    with open(path, 'rb') as f:
+        b = f.read()
+    if b[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        s = b.decode('utf-16')
+    elif len(b) > 3 and b[1:2] == b'\x00' and b[3:4] == b'\x00':
+        s = b.decode('utf-16-le')          # UTF-16 without a BOM
+    else:
+        s = b.decode('utf-8-sig', errors='replace')
+    s = BAD_DEC.sub('', s)
+    s = BAD_HEX.sub('', s)
+    s = BAD_RAW.sub('', s)
+    # the XML declaration may still say UTF-16; we re-encode as UTF-8 later
+    s = re.sub(r'^\s*<\?xml[^>]*\?>', '', s)
+    return s
+
+
+def company_name(text):
+    m = COMPANY_RE.search(text)
+    return m.group(1).strip() if m else ''
+
+
+def shard_text(s, n):
+    """Split one ENVELOPE into n well-formed envelopes on TALLYMESSAGE boundaries."""
+    starts = [m.start() for m in re.finditer(r'<TALLYMESSAGE[ >]', s)]
+    if len(starts) < 2 or n <= 1:
+        return [s]
+    end = s.rfind('</TALLYMESSAGE>') + len('</TALLYMESSAGE>')
+    per = max(1, len(starts) // n)
+    cuts = starts[::per][:n] + [end]
+    return ['<ENVELOPE><BODY><DATA>' + s[cuts[i]:cuts[i + 1]] + '</DATA></BODY></ENVELOPE>'
+            for i in range(len(cuts) - 1)]
+
+
+def _parse_xml(s):
+    try:
+        from lxml import etree
+        return etree.fromstring(s.encode('utf-8'), etree.XMLParser(huge_tree=True, recover=True))
+    except ImportError:
+        import xml.etree.ElementTree as ET
+        return ET.fromstring(s)
+
+
+def _local(tag):
+    return tag.split('}', 1)[1] if tag.startswith('{') else tag
+
+
+def flatten_text(s):
+    tables = collections.OrderedDict()
+    seen = set()
+    dups = 0
+
+    def tbl(n):
+        if n not in tables:
+            tables[n] = {'cols': collections.OrderedDict((c, 1) for c in ('_ID', '_PARENT_ID', '_ROOT_ID')), 'rows': []}
+        return tables[n]
+
+    def is_el(c):
+        return isinstance(c.tag, str)
+
+    def has_el(e):
+        return any(is_el(c) for c in e)
+
+    def simple_list(e):
+        """A .LIST whose children are all leaf elements with one tag -> store as 'a | b'."""
+        if not _local(e.tag).upper().endswith('.LIST'):
+            return None
+        names = set()
+        for c in e:
+            if not is_el(c):
+                continue
+            if has_el(c):
+                return None
+            names.add(_local(c.tag))
+        return names.pop() if len(names) == 1 else None
+
+    def add(e, name, pid, rid):
+        t = tbl(name)
+        myid = len(t['rows']) + 1
+        rec = {'_ID': myid}
+        if pid:
+            rec['_PARENT_ID'] = pid
+        rid = rid or myid
+        rec['_ROOT_ID'] = rid
+
+        def setv(k, v):
+            t['cols'][k] = 1
+            rec[k] = rec[k] + ' | ' + v if k in rec else v
+
+        for k, v in e.attrib.items():
+            if v:
+                setv('@' + _local(k), v)
+        t['rows'].append(rec)
+        for c in e:
+            if not is_el(c):
+                continue
+            tag = _local(c.tag)
+            if has_el(c):
+                sl = simple_list(c)
+                if sl:
+                    v = ' | '.join((x.text or '').strip() for x in c if is_el(x) and (x.text or '').strip())
+                    if v:
+                        setv(sl, v)
+                else:
+                    sub = tag[:-5] if tag.upper().endswith('.LIST') else tag
+                    add(c, name + '.' + sub, myid, rid)
+            else:
+                v = (c.text or '').strip()
+                if v:
+                    setv(tag, v)
+
+    root = _parse_xml(s)
+    for msg in root.iter('TALLYMESSAGE'):
+        for ch in msg:
+            if not is_el(ch):
+                continue
+            tag = _local(ch.tag)
+            key = (tag, ch.findtext('GUID') or ch.get('NAME'))
+            if key[1] and key in seen:
+                dups += 1
+                continue
+            seen.add(key)
+            add(ch, tag.upper(), 0, 0)
+    return tables, seen, dups
+
+
+def merge(parts):
+    """Merge shard tables, offsetting ids so parent/root links stay valid; drop cross-shard duplicates."""
+    out = collections.OrderedDict()
+    seen = set()
+    dups = 0
+    for tables, _keys, d in parts:
+        dups += d
+        off = {n: len(out[n]['rows']) if n in out else 0 for n in tables}
+        skip_roots = collections.defaultdict(set)
+        for n, t in tables.items():
+            if '.' in n:
+                continue
+            for r in t['rows']:
+                k = (n, r.get('GUID') or r.get('@NAME'))
+                if k[1] and k in seen:
+                    skip_roots[n].add(r['_ID'])
+                    dups += 1
+                else:
+                    seen.add(k)
+        for n, t in tables.items():
+            root = n.split('.')[0]
+            parent = n.rsplit('.', 1)[0]
+            o = out.setdefault(n, {'cols': collections.OrderedDict(), 'rows': []})
+            o['cols'].update(t['cols'])
+            for r in t['rows']:
+                if r['_ROOT_ID'] in skip_roots.get(root, ()):
+                    continue
+                r = dict(r)
+                r['_ID'] += off[n]
+                r['_ROOT_ID'] += off.get(root, 0)
+                if '_PARENT_ID' in r:
+                    r['_PARENT_ID'] += off.get(parent, 0)
+                o['rows'].append(r)
+    return out, dups
+
+
+def _job(text):
+    return flatten_text(text)
+
+
+def parse_files(txn_path, masters_path, work, shards=4, log=print):
+    """Parse both exports and pickle them to work/txn.pkl and work/masters.pkl."""
+    os.makedirs(work, exist_ok=True)
+    company = ''
+    jobs = {}
+    with cf.ProcessPoolExecutor(max_workers=max(2, shards)) as ex:
+        for label, path in [('txn', txn_path), ('masters', masters_path)]:
+            s = read_clean(path)
+            company = company or company_name(s)
+            parts = shard_text(s, shards if label == 'txn' else 1)
+            jobs[label] = [ex.submit(_job, p) for p in parts]
+            log(f'{label}: {os.path.basename(path)} -> {len(parts)} shard(s), {len(s) / 1e6:.1f}M chars')
+        result = {}
+        for label, futs in jobs.items():
+            tables, dups = merge([f.result() for f in futs])
+            result[label] = tables
+            with open(os.path.join(work, label + '.pkl'), 'wb') as f:
+                pickle.dump(tables, f)
+            tops = ', '.join(f'{k}={len(v["rows"])}' for k, v in tables.items() if '.' not in k)
+            log(f'{label}: duplicates skipped {dups}; {tops}')
+    with open(os.path.join(work, 'meta.pkl'), 'wb') as f:
+        pickle.dump({'company': company}, f)
+    return result['txn'], result['masters'], company
+
+
+def load_work(work):
+    def ld(n):
+        with open(os.path.join(work, n), 'rb') as f:
+            return pickle.load(f)
+    meta = ld('meta.pkl') if os.path.exists(os.path.join(work, 'meta.pkl')) else {'company': ''}
+    return ld('txn.pkl'), ld('masters.pkl'), meta.get('company', '')

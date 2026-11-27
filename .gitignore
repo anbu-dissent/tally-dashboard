@@ -1,0 +1,12 @@
+# Your books never go to Git
+data/*
+!data/README.md
+out/
+out_*/
+tallydash.json
+*.xml
+!sample/*.xml
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

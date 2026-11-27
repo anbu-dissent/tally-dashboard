@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy this file to tallydash.json and edit. Every setting is optional; delete the ones you do not need. Keys starting with _ are ignored.",
+
+  "company_name": "",
+  "_company_name": "Blank = use the company name from the Tally export.",
+
+  "fy_start": "",
+  "_fy_start": "e.g. 2026-04-01. Blank = the FY containing the earliest voucher.",
+
+  "fy_start_month": 4,
+  "as_at": "",
+  "_as_at": "e.g. 2026-10-31. Blank = today. Vouchers after this date are left out; ageing is computed to this date.",
+
+  "group_map": {},
+  "_group_map": "Override classification for a group and everything under it, e.g. {\"Project Costs\": \"direct_exp\"}. Classes are listed in docs/03_dashboard.md.",
+
+  "ledger_map": {},
+  "_ledger_map": "Override classification for one ledger, e.g. {\"Director Current A/c\": \"loans\"}.",
+
+  "closing_stock": {},
+  "_closing_stock": "Month-end stock value if you hold stock, e.g. {\"2026-04\": 1250000, \"2026-05\": 1310000}. Gross profit then includes the stock change.",
+
+  "accounting_voucher_bases": ["Sales", "Purchase", "Payment", "Receipt", "Contra", "Journal", "Credit Note", "Debit Note", "Payroll"],
+  "_accounting_voucher_bases": "Base voucher types that affect the books. Custom types are resolved to their base type through the voucher type master.",
+
+  "top_n": 10
+}

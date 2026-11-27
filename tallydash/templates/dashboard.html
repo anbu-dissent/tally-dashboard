@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root{--ink:#1b2430;--muted:#5b6675;--line:#e3e7ec;--bg:#f5f7fa;--card:#fff;--navy:#1f3864;
+        --c1:#2f6db5;--c2:#e07b39;--c3:#2e9e6b;--c4:#c0392b;--c5:#8e6bbf;--c6:#7a8899}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Segoe UI,Arial,Helvetica,sans-serif;color:var(--ink);background:var(--bg);font-size:14px}
+  header{background:var(--navy);color:#fff;padding:18px 28px;display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
+  header h1{margin:0;font-size:20px;font-weight:600}
+  header .sub{opacity:.8;font-size:13px;margin-top:4px}
+  .ctrl{display:flex;gap:10px;align-items:center;font-size:13px}
+  .ctrl select{padding:5px 8px;border-radius:6px;border:0;font-size:13px}
+  main{padding:20px 28px;max-width:1400px;margin:0 auto}
+  .warn{background:#fff4e5;border:1px solid #f3c58b;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13px}
+  .warn li{margin:3px 0}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .kpi .l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+  .kpi .v{font-size:22px;font-weight:600;margin-top:6px}
+  .kpi .s{color:var(--muted);font-size:12px;margin-top:4px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:16px;margin-bottom:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow:hidden}
+  .card h2{font-size:14px;margin:0 0 10px;font-weight:600}
+  .card .note{color:var(--muted);font-size:12px;margin-top:6px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+  svg{width:100%;height:auto;display:block}
+  svg text{font-family:Segoe UI,Arial,sans-serif;font-size:11px;fill:var(--muted)}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+  th:first-child,td:first-child{text-align:left}
+  th{background:#f0f3f7;font-weight:600;position:sticky;top:0}
+  tr.total td{font-weight:700;background:#f7f9fb}
+  tr.sub td{color:var(--muted)}
+  .scroll{overflow:auto;max-height:520px}
+  .ok{color:#00813a;font-weight:600}.bad{color:#c00000;font-weight:600}
+  .neg{color:#c0392b}
+  footer{color:var(--muted);font-size:12px;text-align:center;padding:20px}
+  .tip{position:fixed;pointer-events:none;background:#1b2430;color:#fff;padding:6px 9px;border-radius:6px;font-size:12px;display:none;z-index:9}
+  @media print{header{-webkit-print-color-adjust:exact;print-color-adjust:exact}.ctrl{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="company"></h1>
+    <div class="sub" id="period"></div>
+  </div>
+  <div class="ctrl">
+    <label>View <select id="month"></select></label>
+    <label>Units <select id="unit">
+      <option value="L">₹ Lakh</option><option value="Cr">₹ Crore</option><option value="R">₹</option>
+    </select></label>
+  </div>
+</header>
+<main>
+  <div id="warnings"></div>
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid">
+    <div class="card"><h2>Revenue, expenses and net profit by month</h2><div class="legend" id="lg1"></div><div id="ch1"></div></div>
+    <div class="card"><h2>Cash &amp; bank closing balance</h2><div class="legend" id="lg2"></div><div id="ch2"></div>
+      <div class="note">Bank + cash ledgers at month end. OD/CC shown separately as amount drawn.</div></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Money in vs money out (cash &amp; bank)</h2><div class="legend" id="lg3"></div><div id="ch3"></div>
+      <div class="note">All receipts into and payments out of bank, cash and OD ledgers. Transfers between them (contra) are ignored.</div></div>
+    <div class="card"><h2>Receivables vs payables</h2><div class="legend" id="lg4"></div><div id="ch4"></div></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Receivables ageing</h2><div id="ch5"></div><div class="scroll" id="t5"></div></div>
+    <div class="card"><h2>Payables ageing</h2><div id="ch6"></div><div class="scroll" id="t6"></div></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Top customers (revenue, excl. GST)</h2><div id="ch7"></div></div>
+    <div class="card"><h2>Top vendors (bills booked, excl. GST)</h2><div id="ch8"></div></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Where the money goes (purchases + expenses, FY to date)</h2><div id="ch9"></div></div>
+    <div class="card"><h2>Balance sheet summary</h2><div class="scroll" id="t10"></div></div>
+  </div>
+  <div class="card" style="margin-bottom:16px"><h2>Month-wise P&amp;L</h2><div class="scroll" id="t11"></div></div>
+  <div class="card"><h2>Data checks</h2><div id="t12"></div></div>
+</main>
+<footer>Built offline from Tally XML exports with tally-dashboard. No data leaves your computer. Generated <span id="gen"></span>.</footer>
+<div class="tip" id="tip"></div>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function(){
+const D = JSON.parse(document.getElementById('data').textContent);
+const COLORS = ['#2f6db5','#e07b39','#2e9e6b','#c0392b','#8e6bbf','#7a8899','#d4a017','#17a2b8'];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const ml = s => MON[+s.slice(5,7)-1] + '-' + s.slice(2,4);
+const dl = s => { const [y,m,d] = s.split('-'); return d + '-' + MON[+m-1] + '-' + y; };
+let unit = 'L', view = 'YTD';
+const sum = a => a.reduce((x,y)=>x+y,0);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function fmt(v, u){
+  u = u || unit;
+  if (v === null || v === undefined || isNaN(v)) return '–';
+  const neg = v < 0; let a = Math.abs(v), s;
+  if (u === 'L') s = (a/1e5).toLocaleString('en-IN',{maximumFractionDigits:2, minimumFractionDigits:2});
+  else if (u === 'Cr') s = (a/1e7).toLocaleString('en-IN',{maximumFractionDigits:2, minimumFractionDigits:2});
+  else s = a.toLocaleString('en-IN',{maximumFractionDigits:0});
+  return (neg ? '(' : '') + s + (neg ? ')' : '');
+}
+const uname = () => ({L:'₹ L', Cr:'₹ Cr', R:'₹'})[unit];
+const pct = (a,b) => b ? (a/b*100).toFixed(1) + '%' : '–';
+
+// ---------- tooltip
+const tip = document.getElementById('tip');
+function bindTip(el){
+  el.querySelectorAll('[data-t]').forEach(n => {
+    n.addEventListener('mousemove', e => { tip.style.display='block'; tip.innerHTML = n.getAttribute('data-t');
+      tip.style.left = (e.clientX+12)+'px'; tip.style.top = (e.clientY+12)+'px'; });
+    n.addEventListener('mouseleave', () => tip.style.display='none');
+  });
+}
+
+// ---------- charts (plain SVG, no libraries)
+function niceMax(v){ if (v<=0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v/p;
+  return (n<=1?1:n<=2?2:n<=2.5?2.5:n<=5?5:10)*p; }
+function legend(id, items){ document.getElementById(id).innerHTML = items.map(i =>
+  `<span><i style="background:${i.color}"></i>${esc(i.name)}</span>`).join(''); }
+
+function barLine(id, labels, bars, lines){
+  const W=640,H=280,P={l:58,r:12,t:10,b:28}, iw=W-P.l-P.r, ih=H-P.t-P.b;
+  const all = [].concat(...bars.map(b=>b.values), ...lines.map(l=>l.values), [0]);
+  const mx = Math.max(...all), mn = Math.min(...all);
+  const step = niceMax(((mx - Math.min(mn,0)) || 1) / 4);
+  const lo = Math.floor(Math.min(mn,0)/step)*step, hi = Math.max(Math.ceil(mx/step)*step, lo + step);
+  const ticks = Math.round((hi-lo)/step);
+  const y = v => P.t + ih - (v-lo)/(hi-lo)*ih, n = labels.length, gw = iw/Math.max(n,1);
+  const bw = Math.min(26, (gw*0.75)/Math.max(bars.length,1));
+  let s = `<svg viewBox="0 0 ${W} ${H}">`;
+  for (let k=0;k<=ticks;k++){ const v = lo + step*k, yy = y(v);
+    s += `<line x1="${P.l}" x2="${W-P.r}" y1="${yy}" y2="${yy}" stroke="#e3e7ec"/><text x="${P.l-6}" y="${yy+4}" text-anchor="end">${fmt(v)}</text>`; }
+  s += `<line x1="${P.l}" x2="${W-P.r}" y1="${y(0)}" y2="${y(0)}" stroke="#9aa5b1"/>`;
+  labels.forEach((lb,i) => { const cx = P.l + gw*i + gw/2;
+    s += `<text x="${cx}" y="${H-8}" text-anchor="middle">${ml(lb)}</text>`;
+    bars.forEach((b,j) => { const v = b.values[i] || 0, x = cx - bars.length*bw/2 + j*bw, y0 = y(Math.max(v,0)), h = Math.abs(y(v)-y(0));
+      s += `<rect x="${x}" y="${y0}" width="${bw-2}" height="${Math.max(h,0.5)}" fill="${b.color}" rx="2" data-t="${esc(b.name)} ${ml(lb)}: ${fmt(v)} ${uname()}"/>`; });
+  });
+  lines.forEach(l => { const pts = l.values.map((v,i)=>`${P.l+gw*i+gw/2},${y(v)}`).join(' ');
+    s += `<polyline points="${pts}" fill="none" stroke="${l.color}" stroke-width="2.5"/>`;
+    l.values.forEach((v,i)=> s += `<circle cx="${P.l+gw*i+gw/2}" cy="${y(v)}" r="4" fill="${l.color}" data-t="${esc(l.name)} ${ml(labels[i])}: ${fmt(v)} ${uname()}"/>`); });
+  s += '</svg>';
+  const el = document.getElementById(id); el.innerHTML = s; bindTip(el);
+}
+
+function hbar(id, items, color){
+  if (!items.length){ document.getElementById(id).innerHTML = '<div class="note">No data.</div>'; return; }
+  const W=640, row=24, P={l:230,r:90}, H=items.length*row+6, max = Math.max(...items.map(i=>Math.abs(i[1])),1);
+  let s = `<svg viewBox="0 0 ${W} ${H}">`;
+  items.forEach((it,i) => { const w = Math.abs(it[1])/max*(W-P.l-P.r), yy = i*row+3, lab = it[0].length>34 ? it[0].slice(0,33)+'…' : it[0];
+    s += `<text x="${P.l-8}" y="${yy+15}" text-anchor="end" style="fill:#1b2430">${esc(lab)}</text>`;
+    s += `<rect x="${P.l}" y="${yy+3}" width="${Math.max(w,1)}" height="${row-8}" rx="2" fill="${it[1]<0?'#c0392b':(color||'#2f6db5')}" data-t="${esc(it[0])}: ${fmt(it[1])} ${uname()}"/>`;
+    s += `<text x="${P.l+w+6}" y="${yy+15}">${fmt(it[1])}</text>`; });
+  s += '</svg>';
+  const el = document.getElementById(id); el.innerHTML = s; bindTip(el);
+}
+
+function table(id, head, rows, cls){
+  let s = '<table><thead><tr>' + head.map(h=>`<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
+  rows.forEach((r,i) => { s += `<tr class="${(cls&&cls[i])||''}">` + r.map((c,j)=> `<td class="${typeof c==='number'&&c<0?'neg':''}">${typeof c==='number'?fmt(c):esc(c)}</td>`).join('') + '</tr>'; });
+  document.getElementById(id).innerHTML = s + '</tbody></table>';
+}
+
+// ---------- render
+function idx(){ return view === 'YTD' ? D.months.length-1 : D.months.indexOf(view); }
+function pick(arr){ const i = idx(); return view === 'YTD' ? sum(arr) : arr[i]; }
+function ytdTo(arr){ return sum(arr.slice(0, idx()+1)); }
+
+function render(){
+  const P = D.pl, i = idx(), K = D.kpi;
+  document.getElementById('company').textContent = D.company;
+  document.getElementById('period').textContent = `FY ${D.fy_start.slice(0,4)}-${D.fy_end.slice(2,4)} · data to ${dl(D.as_at)} · vouchers ${dl(D.first_voucher)} to ${dl(D.last_voucher)} · amounts in ${uname()}`;
+  document.getElementById('gen').textContent = dl(D.generated);
+
+  const w = D.warnings || [];
+  document.getElementById('warnings').innerHTML = w.length ? '<div class="warn"><b>Check before you rely on these numbers</b><ul>' + w.map(x=>`<li>${esc(x)}</li>`).join('') + '</ul></div>' : '';
+
+  const rev = pick(P.sales) + pick(P.direct_inc), gp = pick(P.gross_profit), np = pick(P.net_profit);
+  const label = view === 'YTD' ? 'FY to date' : ml(view);
+  const at = view === 'YTD' ? D.months.length-1 : i;
+  const tiles = [
+    ['Revenue', fmt(rev), label],
+    ['Gross profit', fmt(gp), 'GP margin ' + pct(gp, rev)],
+    ['Net profit', fmt(np), 'NP margin ' + pct(np, rev)],
+    ['Cash & bank', fmt(D.cash.cash_bank[at]), 'OD/CC drawn ' + fmt(D.cash.od[at])],
+    ['Receivables', fmt(D.wc.receivables[at]), K.dso !== null ? 'DSO ~' + K.dso + ' days (FYTD)' : ''],
+    ['Payables', fmt(D.wc.payables[at]), K.dpo !== null ? 'DPO ~' + K.dpo + ' days (FYTD)' : ''],
+    ['Indirect expenses', fmt(pick(P.indirect_exp)), pct(pick(P.indirect_exp), rev) + ' of revenue'],
+    ['Net working capital', fmt(D.wc.receivables[at] - D.wc.payables[at]), 'Receivables − payables'],
+  ];
+  document.getElementById('kpis').innerHTML = tiles.map(t => `<div class="kpi"><div class="l">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
+
+  const revM = P.sales.map((v,k)=>v+P.direct_inc[k]);
+  const expM = P.purchases.map((v,k)=>v+P.direct_exp[k]+P.indirect_exp[k]-P.stock_adj[k]-P.indirect_inc[k]);
+  legend('lg1', [{name:'Revenue',color:COLORS[0]},{name:'Expenses (net of other income & stock change)',color:COLORS[1]},{name:'Net profit',color:COLORS[2]}]);
+  barLine('ch1', D.months, [{name:'Revenue',values:revM,color:COLORS[0]},{name:'Expenses',values:expM,color:COLORS[1]}], [{name:'Net profit',values:P.net_profit,color:COLORS[2]}]);
+  legend('lg2', [{name:'Cash & bank',color:COLORS[0]},{name:'OD / CC drawn',color:COLORS[3]}]);
+  barLine('ch2', D.months, [], [{name:'Cash & bank',values:D.cash.cash_bank,color:COLORS[0]},{name:'OD / CC drawn',values:D.cash.od,color:COLORS[3]}]);
+  legend('lg3', [{name:'Money in',color:COLORS[2]},{name:'Money out',color:COLORS[3]},{name:'Net',color:COLORS[5]}]);
+  barLine('ch3', D.months, [{name:'Money in',values:D.cash.inflow,color:COLORS[2]},{name:'Money out',values:D.cash.outflow,color:COLORS[3]}],
+          [{name:'Net',values:D.cash.inflow.map((v,k)=>v-D.cash.outflow[k]),color:COLORS[5]}]);
+  legend('lg4', [{name:'Receivables',color:COLORS[0]},{name:'Payables',color:COLORS[1]}]);
+  barLine('ch4', D.months, [], [{name:'Receivables',values:D.wc.receivables,color:COLORS[0]},{name:'Payables',values:D.wc.payables,color:COLORS[1]}]);
+
+  const order = ['0-30','31-60','61-90','91-180','181-365','>365','On account / unallocated'];
+  hbar('ch5', order.map(k=>[k + (k.match(/\d/)?' days':''), D.ar.buckets[k]||0]), COLORS[0]);
+  hbar('ch6', order.map(k=>[k + (k.match(/\d/)?' days':''), D.ap.buckets[k]||0]), COLORS[1]);
+  table('t5', ['Customer','Outstanding','Over 90 days'], D.ar.parties.slice(0,15).map(p=>[p.party,p.outstanding,p.over_90]));
+  table('t6', ['Vendor','Outstanding','Over 90 days'], D.ap.parties.slice(0,15).map(p=>[p.party,p.outstanding,p.over_90]));
+  hbar('ch7', D.top_customers, COLORS[0]);
+  hbar('ch8', D.top_vendors, COLORS[1]);
+  hbar('ch9', D.expense_breakdown, COLORS[4]);
+
+  const bsRows = D.bs.map(r=>[r.label, r.opening, r.closing]);
+  bsRows.push(['Current period profit (− = profit)', 0, -D.profit_ytd]);
+  table('t10', ['Item (Dr + / Cr −)','Opening','Closing'], bsRows);
+
+  const head = ['Line'].concat(D.months.map(ml), ['FY to date']);
+  const mk = (name, arr, c) => ({r:[name].concat(arr, [sum(arr)]), c});
+  const rowsP = [mk('Revenue from sales',P.sales), mk('Direct income',P.direct_inc), mk('Purchases',P.purchases), mk('Direct expenses',P.direct_exp)];
+  if (P.stock_adj.some(v=>v)) rowsP.push(mk('Stock change (closing − opening)', P.stock_adj));
+  rowsP.push(mk('Gross profit',P.gross_profit,'total'));
+  rowsP.push({r:['GP %'].concat(D.months.map((m,k)=>pct(P.gross_profit[k], revM[k])), [pct(sum(P.gross_profit), sum(revM))]), c:'sub'});
+  rowsP.push(mk('Other income',P.indirect_inc), mk('Indirect expenses',P.indirect_exp), mk('Net profit',P.net_profit,'total'));
+  rowsP.push({r:['NP %'].concat(D.months.map((m,k)=>pct(P.net_profit[k], revM[k])), [pct(sum(P.net_profit), sum(revM))]), c:'sub'});
+  const lab = {sales:'Sales',direct_inc:'Direct income',purchases:'Purchases',direct_exp:'Direct exp',indirect_inc:'Other income',indirect_exp:'Indirect exp'};
+  D.pl_lines.forEach(l => rowsP.push({r:['  ' + lab[l.bucket] + ' · ' + l.line].concat(l.values, [sum(l.values)]), c:'sub'}));
+  table('t11', head, rowsP.map(x=>x.r), rowsP.map(x=>x.c));
+
+  document.getElementById('t12').innerHTML = '<table><thead><tr><th>Check</th><th>Value</th><th>Status</th></tr></thead><tbody>' +
+    D.checks.map(c=>`<tr><td>${esc(c.check)}</td><td>${Number(c.value).toLocaleString('en-IN')}</td><td class="${c.ok?'ok':'bad'}">${c.ok?'OK':'CHECK'}</td></tr>`).join('') + '</tbody></table>';
+}
+
+const ms = document.getElementById('month');
+ms.innerHTML = '<option value="YTD">FY to date</option>' + D.months.slice().reverse().map(m=>`<option value="${m}">${ml(m)}</option>`).join('');
+ms.onchange = e => { view = e.target.value; render(); };
+document.getElementById('unit').onchange = e => { unit = e.target.value; render(); };
+render();
+})();
+</script>
+</body>
+</html>
