@@ -1,12 +1,13 @@
 # Builds the desktop app and attaches it to a GitHub Release.
-# Push a tag like v0.3.0 (or run it from the Actions tab). Users then download
+# Publish a release on GitHub (Releases > Draft a new release, tag e.g. v0.3.0), or push a
+# tag, or run it from the Actions tab. Users then download
 # TallyDashboard-Windows.exe or TallyDashboard-macOS.zip from the Releases page:
 # no Python, no .bat files, no admin rights.
 name: Build app
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
