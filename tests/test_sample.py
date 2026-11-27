@@ -1,7 +1,8 @@
 """Run with:  python -m unittest discover tests
 
-Builds the sample company end to end and checks the books balance and the
-figures match an independent calculation from the raw XML (stdlib parser only).
+Builds the sample company end to end. The sample generator works out Tally's
+closing balances on its own, so these tests check the tool against an
+independent answer, and check that every planted data problem is caught.
 """
 import collections
 import datetime as dt
@@ -15,63 +16,75 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tallydash.dashboard import build_dashboard          # noqa: E402
-from tallydash.excel import build_workbook               # noqa: E402
-from tallydash.model import DEFAULT_CONFIG, build_books  # noqa: E402
-from tallydash.parse import parse_files, read_clean      # noqa: E402
+from tallydash.pipeline import run  # noqa: E402
+from tallydash.parse import read_clean  # noqa: E402
 
-TXN = os.path.join(ROOT, "sample", "Transactions.xml")
-MAS = os.path.join(ROOT, "sample", "Masters.xml")
-AS_AT = dt.date(2026, 11, 27)
+S = os.path.join(ROOT, "sample")
+OPEN, CLOSE, TXN = (os.path.join(S, f) for f in ("Masters_Opening.xml", "Masters_Closing.xml", "Transactions.xml"))
+AS_AT = "2026-11-30"
+PLANTED = {"dup_numbers", "receivables_billwise_gap", "receivables_not_billwise", "orphan_refs", "negative_cash"}
+
+
+def quiet(*_a, **_k):
+    pass
 
 
 class SampleCompany(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        T, M, company = parse_files(TXN, MAS, os.path.join(cls.tmp, "work"), shards=3, log=lambda *_: None)
-        cls.B = build_books(T, M, company, dict(DEFAULT_CONFIG), AS_AT)
+        cls.B = run(TXN, OPEN, cls.tmp, closing=CLOSE, config_path="", as_at=AS_AT, shards=3, log=quiet)["books"]
+        cls.status = {c["id"]: c["status"] for c in cls.B["checks"]}
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_checks_pass(self):
-        bad = [c for c in self.B["checks"] if not c["ok"]]
-        self.assertEqual(bad, [])
+    def test_closing_reconciles(self):
+        self.assertEqual(self.status["closing_ledgers"], "pass")
+        self.assertEqual(self.status["closing_profit"], "pass")
+        self.assertEqual(self.status["opening_balanced"], "pass")
+
+    def test_planted_problems_found_and_nothing_else(self):
+        failed = {k for k, v in self.status.items() if v == "fail"}
+        self.assertEqual(failed, PLANTED)
+        self.assertEqual(self.B["verdict"]["level"], "warn")
 
     def test_left_out(self):
         reasons = collections.Counter(e[4] for e in self.B["_excluded"])
         self.assertEqual(reasons["cancelled"], 1)
         self.assertEqual(reasons["non-accounting voucher type"], 1)
+        self.assertEqual(reasons["after as-at date (post-dated)"], 1)
 
-    def test_matches_independent_parse(self):
+    def test_sales_match_raw_xml(self):
         txn = ET.fromstring(read_clean(TXN))
-        mas = ET.fromstring(read_clean(MAS))
+        mas = ET.fromstring(read_clean(OPEN))
         parent = {l.get("NAME"): (l.findtext("PARENT") or "").strip() for l in mas.iter("LEDGER")}
-        tot = collections.Counter()
+        sales = 0.0
         for v in txn.iter("VOUCHER"):
-            if v.findtext("ISCANCELLED") == "Yes" or v.findtext("VOUCHERTYPENAME") == "Sales Order" \
-                    or v.findtext("DATE") > AS_AT.strftime("%Y%m%d"):
+            if v.findtext("ISCANCELLED") == "Yes" or v.findtext("VOUCHERTYPENAME") == "Sales Order" or v.findtext("DATE") > "20261130":
                 continue
             for e in v.iter():
                 if e.tag in ("ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST", "ACCOUNTINGALLOCATIONS.LIST"):
-                    tot[parent.get(e.findtext("LEDGERNAME"))] += -float(e.findtext("AMOUNT"))
-        sales = -tot["Sales Accounts"]
-        indirect = tot["Employee Costs"] + tot["Office & Admin"] + tot["Finance Costs"]
-        net = sales - tot["Purchase Accounts"] - tot["Direct Expenses"] - indirect - tot["Indirect Incomes"]
+                    if parent.get(e.findtext("LEDGERNAME")) == "Sales Accounts":
+                        sales += float(e.findtext("AMOUNT"))
         self.assertAlmostEqual(sum(self.B["pl"]["sales"]), sales, places=2)
-        self.assertAlmostEqual(self.B["profit_ytd"], net, places=2)
 
     def test_ageing_ties_to_ledgers(self):
         self.assertAlmostEqual(sum(self.B["ar"]["buckets"].values()), self.B["wc"]["receivables"][-1], places=2)
         self.assertAlmostEqual(sum(self.B["ap"]["buckets"].values()), self.B["wc"]["payables"][-1], places=2)
 
-    def test_outputs_written(self):
-        html = build_dashboard(self.B, os.path.join(self.tmp, "d.html"))
-        xl = build_workbook(self.B, os.path.join(self.tmp, "d.xlsx"))
-        self.assertGreater(os.path.getsize(html), 10000)
-        self.assertGreater(os.path.getsize(xl), 10000)
+    def test_wrong_date_is_caught(self):
+        B = run(TXN, OPEN, os.path.join(self.tmp, "b"), closing=CLOSE, config_path="", as_at="2026-11-25", shards=2, log=quiet)["books"]
+        st = {c["id"]: c["status"] for c in B["checks"]}
+        self.assertEqual(st["closing_ledgers"], "fail")
+        self.assertEqual(B["verdict"]["level"], "fail")
+
+    def test_without_closing_masters(self):
+        B = run(TXN, OPEN, os.path.join(self.tmp, "c"), config_path="", as_at=AS_AT, shards=2, log=quiet)["books"]
+        st = {c["id"]: c["status"] for c in B["checks"]}
+        self.assertEqual(st["closing_ledgers"], "skipped")
+        self.assertEqual(st["closing_loaded"], "fail")
 
 
 if __name__ == "__main__":

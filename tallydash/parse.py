@@ -191,34 +191,49 @@ def _job(text):
     return flatten_text(text)
 
 
-def parse_files(txn_path, masters_path, work, shards=4, log=print):
-    """Parse both exports and pickle them to work/txn.pkl and work/masters.pkl."""
+FILES = [("txn", "Transactions"), ("masters", "Opening masters"), ("closing", "Closing masters")]
+
+
+def parse_files(txn_path, masters_path, work, shards=4, log=print, closing_path=None, progress=None):
+    """Parse the exports and pickle them to work/. Returns (T, M, MC, companies)."""
     os.makedirs(work, exist_ok=True)
-    company = ''
+    paths = {"txn": txn_path, "masters": masters_path, "closing": closing_path}
+    companies = {}
     jobs = {}
+    for f in ("txn.pkl", "masters.pkl", "closing.pkl"):
+        if os.path.exists(os.path.join(work, f)):
+            os.remove(os.path.join(work, f))
     with cf.ProcessPoolExecutor(max_workers=max(2, shards)) as ex:
-        for label, path in [('txn', txn_path), ('masters', masters_path)]:
+        for label, title in FILES:
+            path = paths[label]
+            if not path:
+                continue
+            if progress:
+                progress(f"Reading {title}")
             s = read_clean(path)
-            company = company or company_name(s)
-            parts = shard_text(s, shards if label == 'txn' else 1)
+            companies[title] = company_name(s)
+            parts = shard_text(s, shards if label == "txn" else 1)
             jobs[label] = [ex.submit(_job, p) for p in parts]
-            log(f'{label}: {os.path.basename(path)} -> {len(parts)} shard(s), {len(s) / 1e6:.1f}M chars')
+            log(f"{title}: {os.path.basename(path)} -> {len(parts)} part(s), {len(s) / 1e6:.1f}M characters")
         result = {}
         for label, futs in jobs.items():
+            if progress:
+                progress(f"Parsing {dict(FILES)[label]}")
             tables, dups = merge([f.result() for f in futs])
             result[label] = tables
-            with open(os.path.join(work, label + '.pkl'), 'wb') as f:
+            with open(os.path.join(work, label + ".pkl"), "wb") as f:
                 pickle.dump(tables, f)
-            tops = ', '.join(f'{k}={len(v["rows"])}' for k, v in tables.items() if '.' not in k)
-            log(f'{label}: duplicates skipped {dups}; {tops}')
-    with open(os.path.join(work, 'meta.pkl'), 'wb') as f:
-        pickle.dump({'company': company}, f)
-    return result['txn'], result['masters'], company
+            tops = ", ".join(f"{k}={len(v['rows'])}" for k, v in tables.items() if "." not in k)
+            log(f"{dict(FILES)[label]}: {tops}" + (f"; {dups} duplicate(s) skipped" if dups else ""))
+    with open(os.path.join(work, "meta.pkl"), "wb") as f:
+        pickle.dump({"companies": companies}, f)
+    return result.get("txn"), result.get("masters"), result.get("closing"), companies
 
 
 def load_work(work):
     def ld(n):
         with open(os.path.join(work, n), 'rb') as f:
             return pickle.load(f)
-    meta = ld('meta.pkl') if os.path.exists(os.path.join(work, 'meta.pkl')) else {'company': ''}
-    return ld('txn.pkl'), ld('masters.pkl'), meta.get('company', '')
+    meta = ld('meta.pkl') if os.path.exists(os.path.join(work, 'meta.pkl')) else {}
+    closing = ld('closing.pkl') if os.path.exists(os.path.join(work, 'closing.pkl')) else None
+    return ld('txn.pkl'), ld('masters.pkl'), closing, meta.get('companies', {})

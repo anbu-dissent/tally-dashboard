@@ -174,31 +174,66 @@ def build_workbook(B, path):
     for u in B["_unbalanced"]:
         uw.append(list(u))
 
-    # Checks
-    chk["A1"] = "Data checks"
+    # Closing reconciliation (all ledgers)
+    R = B.get("_recon")
+    if R:
+        rw = _sheet(wb, "Closing_Recon", ["LEDGER", "CLASS", "GROUP", "OPENING", "DEBIT", "CREDIT", "COMPUTED CLOSING", "TALLY CLOSING", "DIFFERENCE", "NOTE"],
+                    [44, 14, 26, 16, 16, 16, 18, 18, 14, 50])
+        for r_ in sorted(R["rows"], key=lambda r: (-abs(r["difference"]), r["ledger"])):
+            rw.append([r_["ledger"], r_["class"], r_["group"], r_["opening"], r_["debit"], r_["credit"], r_["computed_closing"],
+                       r_["tally_closing"], f"=ROUND(H{rw.max_row + 1}-G{rw.max_row + 1},2)", r_["note"]])
+        k = len(R["rows"]) + 1
+        _fmt(rw, [4, 5, 6, 7, 8, 9], NUM, k)
+        rw.auto_filter.ref = f"A1:J{k}"
+        rw.cell(k + 2, 1, f"Method: {R['mode']}. Tally closing = closing masters export.").font = NOTE
+
+    # Data quality
+    STATUS = {"pass": ("PASS", "3D7A5A"), "fail": ("FAIL", "7A3535"), "info": ("INFO", "41627D"), "skipped": ("NOT RUN", "8A6A1E")}
+    chk["A1"] = "Data quality"
     chk["A1"].font = TITLE
-    for i, c in enumerate(B["checks"], 3):
-        chk.cell(i, 1, c["check"])
-        chk.cell(i, 2, c["value"]).number_format = "#,##0.00;(#,##0.00);0"
-        chk.cell(i, 3, "OK" if c["ok"] else "CHECK").font = AF(bold=True, color="00813A" if c["ok"] else "C00000")
-    r = len(B["checks"]) + 4
+    v = B["verdict"]
+    chk["A2"] = f"Verdict: {v['label']}. {v['text']}"
+    chk["A2"].font = AF(bold=True, color={"pass": "3D7A5A", "warn": "8A6A1E", "fail": "7A3535"}[v["level"]])
+    hdr = ["AREA", "CHECK", "SEVERITY", "STATUS", "RESULT", "WHY IT MATTERS", "HOW TO FIX", "DETAIL"]
+    for j, h in enumerate(hdr, 1):
+        c = chk.cell(4, j, h)
+        c.font = HF
+        c.fill = HFILL
+    cats = dict(B["check_categories"])
+    r = 5
+    used = set()
+    for c in B["checks"]:
+        st, col = STATUS[c["status"]]
+        vals = [cats.get(c["category"], c["category"]), c["title"], c["severity"], st, str(c["value"]), c["why"], c["fix"]]
+        for j, val in enumerate(vals, 1):
+            cell = chk.cell(r, j, val)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+        chk.cell(r, 4).font = AF(bold=True, color=col)
+        d = c["detail"]
+        if d["rows"] and c["status"] in ("fail", "info"):
+            name = ("DQ_" + c["id"])[:31]
+            while name in used:
+                name = name[:29] + str(len(used))
+            used.add(name)
+            dw = _sheet(wb, name, d["cols"], [max(12, min(44, len(str(h)) + 6)) for h in d["cols"]])
+            for row in d["rows"]:
+                dw.append(row)
+            dw.cell(len(d["rows"]) + 3, 1, f"{c['title']}: {c['value']}").font = NOTE
+            if d["total_rows"] > len(d["rows"]):
+                dw.cell(len(d["rows"]) + 4, 1, f"Showing first {len(d['rows'])} of {d['total_rows']} rows.").font = NOTE
+            link = chk.cell(r, 8, f"{name} ({d['total_rows']} rows)")
+            link.hyperlink = f"#'{name}'!A1"
+            link.font = AF(color="0563C1", underline="single")
+        r += 1
+    for col_, w_ in zip("ABCDEFGH", [24, 40, 10, 9, 34, 60, 60, 26]):
+        chk.column_dimensions[col_].width = w_
+    chk.freeze_panes = "A5"
+    r += 1
     chk.cell(r, 1, "Workbook cross-checks (live formulas)").font = BOLD
     chk.cell(r + 1, 1, "GL debit - credit")
-    chk.cell(r + 1, 2, "=ROUND(SUM(GL_Lines!K:K)-SUM(GL_Lines!L:L),2)")
-    chk.cell(r + 2, 1, "Trial balance closing total (= opening difference)")
-    chk.cell(r + 2, 2, f"=ROUND(Trial_Balance!I{tr},2)")
-    chk.cell(r + 3, 1, "Vouchers where Dr <> Cr")
-    chk.cell(r + 3, 2, '=COUNTIF(Vouchers!K:K,">0.5")+COUNTIF(Vouchers!K:K,"<-0.5")')
-    for w_ in range(1, 4):
-        chk.cell(r + w_, 2).number_format = NUM
-    rr = r + 5
-    if B["warnings"]:
-        chk.cell(rr, 1, "Warnings").font = BOLD
-        for i, w in enumerate(B["warnings"], rr + 1):
-            chk.cell(i, 1, w).alignment = Alignment(wrap_text=True)
-    chk.column_dimensions["A"].width = 70
-    chk.column_dimensions["B"].width = 20
-    chk.column_dimensions["C"].width = 10
+    chk.cell(r + 1, 5, "=ROUND(SUM(GL_Lines!K:K)-SUM(GL_Lines!L:L),2)")
+    chk.cell(r + 2, 1, "Vouchers where Dr <> Cr")
+    chk.cell(r + 2, 5, '=COUNTIF(Vouchers!K:K,">0.5")+COUNTIF(Vouchers!K:K,"<-0.5")')
 
     # README
     readme["A1"] = f"{B['company']} - Tally data pack"
@@ -222,9 +257,9 @@ def build_workbook(B, path):
     return path
 
 
-def write_raw_csv_zip(T, M, path):
+def write_raw_csv_zip(T, M, path, MC=None):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for pre, TT in [("transactions", T), ("masters", M)]:
+        for pre, TT in [("transactions", T), ("opening_masters", M), ("closing_masters", MC or {})]:
             for name, t in TT.items():
                 cols = list(t["cols"])
                 buf = io.StringIO()

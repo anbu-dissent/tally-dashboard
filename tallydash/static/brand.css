@@ -1,0 +1,15 @@
+/* Brand tokens. Ink / DA White own the surface, Cyprus Blue is the single accent,
+   green / amber / red appear only on status pills. No gradients. */
+@font-face{font-family:Sora;font-weight:300;font-display:swap;src:url(/static/sora-latin-300-normal.woff2) format("woff2")}
+@font-face{font-family:Sora;font-weight:400;font-display:swap;src:url(/static/sora-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Sora;font-weight:500;font-display:swap;src:url(/static/sora-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:Sora;font-weight:600;font-display:swap;src:url(/static/sora-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:Sora;font-weight:700;font-display:swap;src:url(/static/sora-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Playfair Display";font-style:italic;font-weight:400;font-display:swap;src:url(/static/playfair-display-latin-400-italic.woff2) format("woff2")}
+
+:root{
+  --ink:#0C0C0F; --black:#1A1A1D; --white:#F3F4F5; --off:#EAEBEE; --card:#F8F8F9; --line:#DCDFE4;
+  --cyprus:#133B5C; --c20:#41627D; --c40:#71899D; --c60:#A0B1BE;
+  --green:#3d7a5a; --amber:#8a6a1e; --red:#7a3535;
+  --text:#1A1A1D; --muted:#5A6573;
+}

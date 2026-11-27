@@ -1,114 +1,91 @@
-# Step 1: Export your data from Tally
+# Step 1: Export three files from Tally
 
-You need two XML files from Tally. This is a manual step and takes about five minutes. Nothing connects to Tally automatically, and nothing is sent anywhere.
+You export three XML files. It takes about five minutes. Nothing connects to Tally, and nothing is sent anywhere.
 
-| File | What it holds | Save it as |
-|---|---|---|
-| Masters | Groups, ledgers (with opening balances and opening bills), voucher types, stock items | `data/Masters.xml` |
-| Transactions | Every voucher for the financial year | `data/Transactions.xml` |
+| # | File | Purpose | Needed |
+|---|---|---|---|
+| 1 | **Opening masters** | Groups, ledgers, voucher types, stock items, with balances and open bills **at the start of the year** | Required |
+| 2 | **Transactions** | Every voucher from the FY start to your closing date | Required |
+| 3 | **Closing masters** | The same masters with Tally's own balances and open bills **on your closing date** | Strongly recommended |
 
-Export **one financial year at a time**, for example 1-Apr-2026 to 31-Mar-2027 (or to today for the current year).
+The app rebuilds the year from files 1 and 2, then proves the result against file 3: **opening + every voucher = Tally's closing balance**, ledger by ledger. Without file 3 the dashboard still works, but nothing proves it matches Tally.
 
-> Menu names below are from TallyPrime 4.x/5.x and Tally.ERP 9 (Release 6.x). Older or newer releases may word things slightly differently. The settings that matter are always the same: **XML (Data Interchange)** format, **All Masters**, **All Vouchers**, and the **period starting on the first day of the FY**.
+**Pick your closing date first** (for example 30-Nov-2026 or 31-Mar-2027). Use the same date for files 2 and 3, and enter it in the app.
 
----
-
-## Before you start
-
-1. Open the company in Tally.
-2. Make a folder for the exports, for example `C:\TallyExport`.
-3. **Set the period to the financial year.** On the Gateway of Tally press **Alt+F2** (TallyPrime: *Change Period*; ERP 9: *Period*) and enter:
-   - From: `1-4-2026`
-   - To: `31-3-2027` (or today's date)
-
-   This matters. The opening balances in the masters export are taken as on the **From** date. If the period starts on some other date, the trial balance will not open correctly.
+> Menu names are from TallyPrime 4.x/5.x. Other releases word things slightly differently; the settings in the tables are what matter.
 
 ---
 
-## TallyPrime
+## 1. Opening masters
 
-### A. Masters
+Gateway of Tally > **Alt+E** (Export) > **Masters**. Press **C** (Configure) or open *List of Configurations* and set:
 
-1. Gateway of Tally > press **Alt+E** (Export) > **Masters**.
-2. On the configuration screen set:
-   - **Type of Masters**: `All Masters`
-   - **Include dependent masters**: `Yes`
-   - **Export format**: `XML (Data Interchange)`
-   - **Export to**: your folder, e.g. `C:\TallyExport`
-   - **File name**: `Masters.xml`
-3. Press **Ctrl+A** (or select *Send*/*Export*) to export.
+| Setting | Value |
+|---|---|
+| Type of master | **All Masters** |
+| Include dependent masters | **Yes** |
+| Export closing balance as opening balance | **Yes** |
+| Closing balance as on | **The day before your FY starts**, e.g. `31-Mar-26` for FY 2026-27 |
+| File format | **XML (Data Interchange)** |
+| Folder path | any folder you can find, e.g. `C:\TallyExport` |
+| File name | `Masters_Opening.xml` |
 
-### B. Transactions
+Export.
 
-1. Gateway of Tally > **Alt+E** (Export) > **Transactions**.
-2. Set:
-   - **Period**: the FY (press **F2** on this screen if it does not show the FY)
-   - **Type of Vouchers / Voucher Type**: `All Vouchers`
-   - **Export format**: `XML (Data Interchange)`
-   - **Export to**: same folder
-   - **File name**: `Transactions.xml`
-3. Export.
+Why "closing balance as opening balance": with this setting each ledger's balance is exported as on the date you give, which makes it the true opening for the year. Income and expense ledgers come out at zero and the prior profit sits in Profit & Loss A/c, which is how a new year should start. Without it, Tally exports the balance at the start of the books, which may be years earlier.
 
-**Alternative for Transactions (works in every release):** Gateway > Display More Reports > **Day Book** > **Alt+F2** to set the FY > **Alt+E** Export > **Current** > format `XML (Data Interchange)` > file name `Transactions.xml`.
+## 2. Transactions
+
+Gateway of Tally > **Alt+E** (Export) > **Transactions**, and set:
+
+| Setting | Value |
+|---|---|
+| Period (press **F2** on this screen) | FY start to your closing date, e.g. `1-Apr-26` to `30-Nov-26` |
+| Voucher type | **All Vouchers** |
+| File format | **XML (Data Interchange)** |
+| File name | `Transactions.xml` |
+
+**Alternative that works in every release:** Display More Reports > **Day Book** > **Alt+F2** (set the same period) > **Alt+E** > Export > format `XML (Data Interchange)`.
+
+## 3. Closing masters
+
+Same as step 1, with one change:
+
+| Setting | Value |
+|---|---|
+| Type of master | All Masters |
+| Include dependent masters | Yes |
+| Export closing balance as opening balance | Yes |
+| Closing balance as on | **Your closing date**, e.g. `30-Nov-26` (same as the end of the transactions period) |
+| File format | XML (Data Interchange) |
+| File name | `Masters_Closing.xml` |
 
 ---
 
 ## Tally.ERP 9
 
-### A. Masters
-
-1. Gateway of Tally > Display > **List of Accounts**.
-2. Press **Alt+E** (Export).
-3. Set **Format** to `XML (Data Interchange)`, **Output file name** to `C:\TallyExport\Masters.xml`, and if asked, *Type of Masters* = `All Masters`.
-4. Export.
-
-### B. Transactions
-
-1. Gateway of Tally > Display > **Day Book**.
-2. **Alt+F2** and set the period to the FY.
-3. **Alt+E** (Export) > Format `XML (Data Interchange)` > file name `C:\TallyExport\Transactions.xml`.
-4. Export.
+- **Masters:** Gateway > Display > List of Accounts > **Alt+E**. Format `XML (Data Interchange)`. If your release shows the *closing balance as opening* option, use the same settings as above. If it does not, set the period first (**Alt+F2**) to start on the FY start date for the opening file, and skip the closing file: the app will run without the closing check, and you verify by hand with [04_verify_against_tally.md](04_verify_against_tally.md).
+- **Transactions:** Gateway > Display > **Day Book** > **Alt+F2** (FY start to closing date) > **Alt+E** > `XML (Data Interchange)`.
 
 ---
 
-## Copy the files into the project
+## Load them into the app
 
-Put both files in the project's `data` folder:
+Start the app (see [02_install_and_run.md](02_install_and_run.md)) and drop each file on its card. The app shows the company name and voucher date range it found in each file, and warns you if the files come from different companies.
 
-```
-tally-dashboard/
-  data/
-    Masters.xml
-    Transactions.xml
-```
+Using the command line instead? Put them in the `data` folder as `Masters_Opening.xml`, `Transactions.xml` and `Masters_Closing.xml`.
 
-File names can carry a date (`Transactions_Nov26.xml`); the tool picks the newest `Transactions*.xml` / `DayBook*.xml` and `Master*.xml`. Or pass exact paths with `--txn` and `--masters`.
-
-The `data` and `out` folders are in `.gitignore`, so your books are never committed to Git.
+The `data` and `out` folders are excluded from Git, so your books are never committed.
 
 ---
 
-## Quick self-check of the export
+## Rules that avoid 90% of problems
 
-Open each file in Notepad (it may be large; that is fine) and look for:
-
-| File | You should see | If you don't |
-|---|---|---|
-| Masters.xml | many `<LEDGER NAME="...">` and `<GROUP NAME="...">` blocks, and `<OPENINGBALANCE>` values | you exported only one master type, or used Excel/ASCII format instead of XML |
-| Transactions.xml | many `<VOUCHER ...>` blocks with `<ALLLEDGERENTRIES.LIST>` or `<LEDGERENTRIES.LIST>` inside | you exported a report summary instead of vouchers; use the Day Book route |
-
-Sizes vary a lot: a small trading company may be 5 to 20 MB for a year; a company with heavy inventory can exceed 300 MB. Both work.
-
----
+1. **Same company, same closing date, same sitting.** Export all three files one after the other. If someone posts a voucher between exports, the closing check will (correctly) fail.
+2. **Opening masters as on the day before the FY start**, not the FY start itself.
+3. **XML (Data Interchange)**, never Excel or ASCII.
+4. **One financial year per run.** For a new year, export three new files.
 
 ## Why export, and not pull live from Tally?
 
-Tally can also serve data over its XML/ODBC port (9000). We tried that first. For full-year vouchers it is slow and unreliable: date filters on the voucher collection are ignored (you get every year), and ledger requests can stall for minutes on large companies. The menu export gives a complete, consistent snapshot in one step, so that is the only route this project supports.
-
-## What is not in these files
-
-- **Closing stock valuation.** Tally calculates it in reports; it is not a voucher. If you carry stock, enter month-end values in `tallydash.json` (see [03_dashboard.md](03_dashboard.md)).
-- **Budgets, scenarios, order books.** Not used.
-- **Other companies.** Export and run each company separately.
-
-Next: [02_install_and_run.md](02_install_and_run.md)
+Tally can serve data on port 9000 (XML/ODBC). For a full year of vouchers it is slow and unreliable: date filters on the voucher collection are ignored, and ledger requests can stall for minutes on large companies. The menu export is a complete, consistent snapshot, so it is the only route this project supports.

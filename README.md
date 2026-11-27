@@ -1,98 +1,98 @@
-# tally-dashboard
+# Tally Dashboard
 
-**Turn your Tally books into a CFO dashboard and an accountant's Excel pack, on your own computer, in under a minute.**
+**Your Tally books, checked before they are charted.**
 
-Export two XML files from Tally, double-click `run.bat`, and get:
+A free, open-source desktop app for Indian finance teams. Load three XML exports from Tally and get:
 
-- an **offline HTML dashboard**: revenue, gross and net profit by month, cash and bank, money in vs out, receivables and payables with bill-wise ageing, top customers and vendors, expense breakdown, month-wise P&L, balance sheet summary and data checks;
-- an **Excel data pack** with GL lines, trial balance, month-wise P&L, vouchers, ledgers, bills and ageing, where totals are live formulas you can trace;
-- **every Tally table as CSV**, if you want to build your own Power BI or Excel model.
+1. **A data-quality verdict.** About 35 checks: opening trial balance, unbalanced vouchers, a ledger-by-ledger reconciliation of *opening + vouchers = Tally's closing*, the gap between party balances and bill-wise ageing, orphan bill references, duplicate invoice numbers, negative cash days, unclassified ledgers and more. Each finding says why it matters and how to fix it in Tally.
+2. **A CFO dashboard.** Revenue, gross and net profit by month, cash and bank, money in vs out, receivables and payables with bill-wise ageing, top customers and vendors, expense breakdown, month-wise P&L and balance sheet summary. One HTML file that works offline.
+3. **An accountant's Excel pack.** GL lines, trial balance, closing reconciliation, month-wise P&L, ageing, plus one sheet per data-quality finding. Totals are live formulas you can trace.
+4. **Every Tally table as CSV**, for your own Power BI or Excel model.
 
-It works for any Tally company (TallyPrime or Tally.ERP 9). No setup per company: ledgers are classified through Tally's own predefined groups.
+Works for any company on TallyPrime (and Tally.ERP 9 with a manual check). No setup per company: ledgers are classified through Tally's own predefined groups.
 
-![Dashboard on the sample company](docs/screenshot.png)
-*The included sample company. All names and numbers are made up.*
-
-## Why this exists
-
-Most Indian SMEs run on Tally, and most MIS still means exporting reports to Excel and rebuilding the same pivot every month. Live connectors to Tally's port 9000 are slow and fragile for a full year of vouchers. This project takes the boring, reliable route: Tally's own XML export, parsed properly (UTF-16, invoice-mode vouchers, forex lines, bill-wise references), with checks that tell you whether the numbers can be trusted.
+![Loading the exports](docs/screenshot-load.png)
+![Data-quality results](docs/screenshot-app.png)
+![Dashboard](docs/screenshot.png)
+*Screens show the included sample company. All names and numbers are made up.*
 
 ## Principles
 
-- **Your data stays on your machine.** No cloud, no API calls, no telemetry. The dashboard is one HTML file with no external scripts.
-- **No AI needed to run it.** Plain Python and plain JavaScript you can read. Use an AI assistant only if you want help setting up or extending it ([prompts here](docs/AI_SETUP_PROMPT.md)).
-- **Numbers you can audit.** Every figure traces to GL lines in the workbook, and the run reports whether the books balance before you see a chart.
+- **Your data stays on your computer.** The app runs on `127.0.0.1` only. No cloud, no API calls, no telemetry, no external scripts or fonts.
+- **No AI needed.** Plain Python and plain JavaScript you can read. Use Claude or ChatGPT only if you want help setting up or extending it ([prompts](docs/AI_SETUP_PROMPT.md)).
+- **Checked, not assumed.** The year is rebuilt from vouchers and then proven against Tally's own closing balances. If they do not agree, the app says *Not reliable* instead of drawing confident charts.
 
 ## Quick start
 
-1. **Export from Tally** (5 minutes): *All Masters* and *All Vouchers* in **XML (Data Interchange)** format, with the period starting on the first day of the FY. Step by step for TallyPrime and ERP 9: **[docs/01_export_from_tally.md](docs/01_export_from_tally.md)**
-2. **Install Python 3.9+** from python.org (tick *Add to PATH*).
-3. **Download this repo** (Code > Download ZIP) and unzip.
-4. **Put `Masters.xml` and `Transactions.xml` in the `data` folder.**
-5. **Double-click `run.bat`** (Mac/Linux: `./run.sh`). The dashboard opens in your browser; files are in `out/`.
+1. **Get the app.** Download `TallyDashboard-windows.zip` from **Releases**, unzip, double-click `TallyDashboard.exe`. (Or download the source and double-click `run.bat`; needs Python 3.9+.)
+2. **Export three files from Tally** (Alt+E), all for the same company and closing date:
 
-Then **verify once against Tally**: [docs/04_verify_against_tally.md](docs/04_verify_against_tally.md).
+   | File | Key settings |
+   |---|---|
+   | Opening masters | All Masters · Include dependent masters: Yes · Export closing balance as opening balance: **Yes** · Closing balance as on: **day before FY start** (e.g. 31-Mar-26) · XML (Data Interchange) |
+   | Transactions | All Vouchers · Period: FY start to your closing date · XML (Data Interchange) |
+   | Closing masters | Same as opening masters, with Closing balance as on: **your closing date** (e.g. 30-Nov-26) |
 
-Command line:
+   Full steps: **[docs/01_export_from_tally.md](docs/01_export_from_tally.md)**
+3. **Drop the files on their cards**, confirm the closing date, click **Run checks and build**.
+4. **Read the verdict**, fix what matters in Tally, then open the dashboard.
 
-```bash
-pip install -r requirements.txt
-python -m tallydash --txn data/Transactions.xml --masters data/Masters.xml --as-at 2026-10-31
-```
-
-Try it without your own data:
-
-```bash
-python -m tallydash --txn sample/Transactions.xml --masters sample/Masters.xml --as-at 2026-11-27 --out out_sample
-```
+Try it first with the sample company in `sample/` (closing date 30-Nov-2026).
 
 ## Documentation
 
 | | |
 |---|---|
-| [01 Export from Tally](docs/01_export_from_tally.md) | Exact menus and settings for Masters and Transactions |
-| [02 Install and run](docs/02_install_and_run.md) | Windows, Mac, options, settings file |
-| [03 How the numbers are built](docs/03_dashboard.md) | Voucher filters, GL logic, ledger classification, every formula, closing stock |
-| [04 Verify against Tally](docs/04_verify_against_tally.md) | Six checks to do once per company |
+| [01 Export from Tally](docs/01_export_from_tally.md) | The three exports, setting by setting |
+| [02 Install and run](docs/02_install_and_run.md) | App, source, command line, outputs, settings |
+| [03 How the numbers are built](docs/03_dashboard.md) | Voucher filters, GL logic, classification, every formula, stock |
+| [04 Verify against Tally](docs/04_verify_against_tally.md) | Spot checks for the first run on a company |
 | [05 Troubleshooting](docs/05_troubleshooting.md) | Common errors and fixes |
+| [06 Data-quality checks](docs/06_data_quality.md) | Every check: what it catches, severity, how to fix |
 | [Using an AI assistant](docs/AI_SETUP_PROMPT.md) | Copy-paste prompts for Claude / ChatGPT |
 
 ## Project layout
 
 ```
+TallyDashboard.py           launcher used for the .exe build
+run.bat / run.sh            start the app from source
 tallydash/
-  parse.py        clean and flatten Tally XML (parallel)
-  model.py        classify ledgers, build GL, TB, P&L, cash, ageing, checks
-  excel.py        Excel data pack + raw CSV zip
-  dashboard.py    writes the HTML dashboard
-  templates/dashboard.html   the dashboard (plain SVG + JS, no libraries)
-sample/           made-up company exports + the script that generates them
-tests/            end-to-end test on the sample company
-data/             your exports go here (ignored by Git)
-config.example.json         optional settings
+  app.py                    local app server (standard library only)
+  parse.py                  clean and flatten Tally XML, in parallel
+  model.py                  classify, rebuild GL/TB/P&L, cash, ageing, closing reconciliation
+  quality.py                data-quality checks and verdict
+  excel.py, dashboard.py    outputs
+  pipeline.py               the whole run, used by the app and the command line
+  templates/                app.html, dashboard.html (plain SVG + JS, no libraries)
+  static/                   brand CSS and fonts (Sora, Playfair Display; SIL Open Font Licence)
+sample/                     made-up company: the three exports + generator with planted data problems
+tests/                      end-to-end tests against an independently computed answer
+.github/workflows/          builds the Windows and macOS app on every release tag
 ```
 
 ## Limitations
 
-- **Closing stock** is not a voucher. If you hold stock, enter month-end values in `tallydash.json`; otherwise gross profit excludes the stock change (the dashboard warns you).
-- **One company, one financial year per run.** Export each FY separately.
-- **Cost centres, GST returns, inventory movement and budgets** are not on the dashboard yet. Cost centre and inventory tables are in the raw CSV zip.
-- DSO/DPO are indicators (receivables include GST; revenue does not).
+- One company and one financial year per run.
+- Monthly gross profit needs month-end stock values if you hold stock; FYTD is right automatically when closing masters are loaded.
+- Cost centres, GST returns, inventory movement and budgets are not on the dashboard yet. Cost centre and inventory tables are in the raw CSV zip.
+- The Windows app is not code-signed, so SmartScreen will warn on first run.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially: export steps for other Tally releases, cost-centre and GST views, and test files from unusual setups (multi-currency, branches). **Never attach real company data to an issue.** Use `sample/make_sample.py` to reproduce a problem with made-up data.
-
-Run the tests before a pull request:
+Issues and pull requests are welcome: export steps for other Tally releases, new data-quality checks (`tallydash/quality.py`), cost-centre and GST views. **Never attach real company data to an issue.** Reproduce problems with `sample/make_sample.py`. Run the tests before a pull request:
 
 ```bash
 python -m unittest discover tests
 ```
 
+To publish a new app build: push a tag like `v0.2.0`; GitHub Actions runs the tests and attaches the Windows and macOS zips to the release.
+
 ## Disclaimer
 
-Not affiliated with or endorsed by Tally Solutions Pvt. Ltd. "Tally", "TallyPrime" and "Tally.ERP 9" are their trademarks. This tool reads exported files only and never writes to Tally. Output is for management information; check it against Tally before relying on it for statutory or tax purposes.
+Not affiliated with or endorsed by Tally Solutions Pvt. Ltd. "Tally", "TallyPrime" and "Tally.ERP 9" are their trademarks. This tool reads exported files only and never writes to Tally. Output is management information; check it against Tally before relying on it for statutory or tax purposes.
 
-## License
+## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Bundled fonts are under the SIL Open Font Licence (see `tallydash/static/fonts`).
+
+Built by <span>Anbuselvan&nbsp;A&nbsp;S</span>.

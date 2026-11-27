@@ -1,0 +1,60 @@
+# Builds the double-click app for Windows and macOS.
+# Push a tag like v0.2.0 (or run it from the Actions tab) and the files appear
+# under Releases, so users can download the app without installing Python.
+name: Build app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover tests -v
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            asset: TallyDashboard-windows.zip
+          - os: macos-latest
+            asset: TallyDashboard-macos.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: >
+          pyinstaller --onefile --name TallyDashboard
+          --add-data "tallydash/templates:tallydash/templates"
+          --add-data "tallydash/static:tallydash/static"
+          --hidden-import lxml.etree --collect-submodules tallydash
+          TallyDashboard.py
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p pkg/TallyDashboard/data pkg/TallyDashboard/sample
+          cp dist/TallyDashboard* pkg/TallyDashboard/
+          cp README.md LICENSE config.example.json pkg/TallyDashboard/
+          cp data/README.md pkg/TallyDashboard/data/
+          cp sample/*.xml pkg/TallyDashboard/sample/
+          cp -r docs pkg/TallyDashboard/
+          cd pkg && 7z a ../${{ matrix.asset }} TallyDashboard >/dev/null || zip -r ../${{ matrix.asset }} TallyDashboard
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.asset }}", path: "${{ matrix.asset }}" }
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with: { files: "${{ matrix.asset }}" }

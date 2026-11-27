@@ -1,11 +1,21 @@
 """Generate a fictional company's Tally XML exports for testing.
 
-  python sample/make_sample.py        -> sample/Masters.xml, sample/Transactions.xml
+  python sample/make_sample.py
+    -> sample/Masters_Opening.xml   closing balance as opening, as on 31-Mar-2026
+       sample/Masters_Closing.xml   closing balance as opening, as on 30-Nov-2026
+       sample/Transactions.xml      1-Apr-2026 onwards
 
 The files imitate real TallyPrime exports: UTF-16 with BOM, &#4; control
 entities, reserved groups, invoice-mode and accounting-mode vouchers,
-bill-wise references, a cancelled voucher, a sales order and a post-dated entry.
-All names and numbers are made up.
+bill-wise references, stock items, a cancelled voucher, a sales order and a
+post-dated entry. Closing balances are worked out here independently of the
+tool, the way Tally would export them (income/expense ledgers rolled into
+Profit & Loss A/c), so the closing reconciliation is a genuine test.
+
+A few data quality problems are planted on purpose so the checks have
+something to find: an Agst Ref to a bill that does not exist, a debtor without
+bill-wise details, a day of negative petty cash, a duplicate purchase number
+and a journal through the bank. All names and numbers are made up.
 """
 import datetime as dt
 import os
@@ -17,6 +27,8 @@ OUT = os.path.dirname(os.path.abspath(__file__))
 CO = "Demo Engineering Pvt Ltd"
 FY0 = dt.date(2026, 4, 1)
 LAST = dt.date(2026, 11, 20)
+CLOSE = dt.date(2026, 11, 30)          # "closing balance as on" date of the closing masters
+OPEN_STOCK, CLOSE_STOCK = 500000.0, 620000.0
 
 RESERVED = [
     ("Capital Account", "", "No", "No", "No"), ("Reserves & Surplus", "Capital Account", "No", "No", "No"),
@@ -45,7 +57,7 @@ VENDORS = [("Shakti Electricals", 120000), ("Precision Cables Pvt Ltd", 80000), 
            ("Metro Logistics", 0), ("Prime Office Spaces", 0)]
 
 LEDGERS = [  # name, parent, opening (Dr +), billwise
-    ("Share Capital", "Capital Account", -1000000, False), ("Profit & Loss A/c", "", -500000, False),
+    ("Share Capital", "Capital Account", -1000000, False), ("Profit & Loss A/c", "", -1000000, False),
     ("HDFC Bank Current A/c", "Bank Accounts", 800000, False), ("Petty Cash", "Cash-in-Hand", 50000, False),
     ("SBI Cash Credit A/c", "Bank OD A/c", -300000, False), ("Office Furniture", "Fixed Assets", 300000, False),
     ("Rent Deposit", "Deposits (Asset)", 300000, False),
@@ -59,7 +71,7 @@ LEDGERS = [  # name, parent, opening (Dr +), billwise
     ("Rent", "Office & Admin", 0, False), ("Cloud & Software Subscriptions", "Office & Admin", 0, False),
     ("Travel & Conveyance", "Office & Admin", 0, False), ("Interest on Cash Credit", "Finance Costs", 0, False),
     ("Bank Charges", "Finance Costs", 0, False), ("Interest Income", "Indirect Incomes", 0, False),
-    ("Salary Payable", "Provisions", 0, False),
+    ("Salary Payable", "Provisions", 0, False), ("Walk-in Customers", "Domestic Customers", 0, False),
 ]
 for n, p, ob in CUSTOMERS:
     LEDGERS.append((n, p, ob, True))
@@ -87,7 +99,21 @@ def write(name, text):
         f.write(b"\xff\xfe" + text.encode("utf-16-le"))
 
 
-def masters():
+def opening_bills():
+    out = []   # ledger, ref, date, amount Dr+
+    for i, (n, p, ob, bw) in enumerate(LEDGERS):
+        if bw and ob:
+            left, k = ob, 0
+            while abs(left) > 0.5:
+                part = left if abs(left) < 60000 else (60000 if left > 0 else -60000)
+                out.append((n, f"OB-{i}-{k}", FY0 - dt.timedelta(days=20 + 45 * k), part))
+                left -= part
+                k += 1
+    return out
+
+
+def masters(fname, balances, bills, stock_value):
+    """balances: ledger -> Dr+ amount; bills: (ledger, ref, date, Dr+)."""
     m = []
     for gi, (n, p, rev, gp, dp) in enumerate(RESERVED):
         parent = x(p) if p else "&#4; Primary"
@@ -98,41 +124,39 @@ def masters():
     for gi, (n, p) in enumerate(CUSTOM, 100):
         m.append(f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><GROUP NAME="{x(n)}" RESERVEDNAME="" ACTION="Create"><GUID>g-{gi}</GUID>'
                  f'<PARENT>{x(p)}</PARENT><ISREVENUE>No</ISREVENUE></GROUP></TALLYMESSAGE>\r\n')
-    for i, (n, p, ob, bw) in enumerate(LEDGERS):
-        bills = ""
-        if bw and ob:
-            left, k = ob, 0
-            while abs(left) > 0.5:
-                part = left if abs(left) < 60000 else (60000 if left > 0 else -60000)
-                d = FY0 - dt.timedelta(days=20 + 45 * k)
-                bills += (f"<BILLALLOCATIONS.LIST><NAME>OB-{i}-{k}</NAME><BILLDATE>{d:%Y%m%d}</BILLDATE>"
-                          f"<OPENINGBALANCE>{amt(part)}</OPENINGBALANCE><ISADVANCE>No</ISADVANCE></BILLALLOCATIONS.LIST>")
-                left -= part
-                k += 1
+    by_led = {}
+    for led, ref, d, a in bills:
+        by_led.setdefault(led, []).append((ref, d, a))
+    for i, (n, p, _, bw) in enumerate(LEDGERS):
+        ob = round(balances.get(n, 0.0), 2)
+        bl = "".join(f"<BILLALLOCATIONS.LIST><NAME>{x(ref)}</NAME><BILLDATE>{d:%Y%m%d}</BILLDATE>"
+                     f"<OPENINGBALANCE>{amt(a)}</OPENINGBALANCE><ISADVANCE>No</ISADVANCE></BILLALLOCATIONS.LIST>"
+                     for ref, d, a in by_led.get(n, []) if abs(a) >= 0.005)
         parent = x(p) if p else "&#4; Primary"
+        gst = "" if p != "Domestic Customers" or not bw else f"<PARTYGSTIN>29ABCDE{i:04d}F1Z5</PARTYGSTIN>"
         m.append(f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER NAME="{x(n)}" RESERVEDNAME="" ACTION="Create"><GUID>l-{i}</GUID>'
-                 f'<PARENT>{parent}</PARENT><ISBILLWISEON>{"Yes" if bw else "No"}</ISBILLWISEON>'
-                 f'<OPENINGBALANCE>{amt(ob) if ob else ""}</OPENINGBALANCE>{bills}'
+                 f'<PARENT>{parent}</PARENT><ISBILLWISEON>{"Yes" if bw else "No"}</ISBILLWISEON>{gst}'
+                 f'<OPENINGBALANCE>{amt(ob) if ob else ""}</OPENINGBALANCE>{bl}'
                  f'<LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>{x(n)}</NAME></NAME.LIST></LANGUAGENAME.LIST></LEDGER></TALLYMESSAGE>\r\n')
     for i, (n, p) in enumerate(VTYPES):
         m.append(f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHERTYPE NAME="{x(n)}" RESERVEDNAME="{x(n) if n == p else ""}">'
                  f'<GUID>vt-{i}</GUID><PARENT>{x(p)}</PARENT><ISACTIVE>Yes</ISACTIVE></VOUCHERTYPE></TALLYMESSAGE>\r\n')
     m.append('<TALLYMESSAGE xmlns:UDF="TallyUDF"><STOCKITEM NAME="Data Logger DL-200"><GUID>si-1</GUID><PARENT>&#4; Primary</PARENT>'
-             '<OPENINGVALUE></OPENINGVALUE></STOCKITEM></TALLYMESSAGE>\r\n')
-    write("Masters.xml", env("All Masters", "".join(m)))
+             f'<OPENINGVALUE>{amt(stock_value)}</OPENINGVALUE></STOCKITEM></TALLYMESSAGE>\r\n')
+    write(fname, env("All Masters", "".join(m)))
 
 
 class Vch:
     n = 0
 
-    def __init__(self, vtype, d, party="", narration="", invoice=False, flags=None):
+    def __init__(self, vtype, d, party="", narration="", invoice=False, flags=None, no=None):
         Vch.n += 1
         self.id = Vch.n
         self.vtype, self.d, self.party, self.narr, self.invoice = vtype, d, party, narration, invoice
         self.flags = flags or {}
         self.lines = []      # (table, ledger, dr_amount, bills)
         self.items = []      # (item, qty, rate, ledger, amount Dr+)
-        self.no = f"{vtype[:3].upper()}/{self.id:04d}"
+        self.no = no or f"{vtype[:3].upper()}/{self.id:04d}"
 
     def line(self, ledger, dr, bills=None, table=None):
         self.lines.append((table or ("LEDGERENTRIES" if self.invoice else "ALLLEDGERENTRIES"), ledger, dr, bills or []))
@@ -143,7 +167,7 @@ class Vch:
         s = (f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER REMOTEID="r-{self.id}" VCHTYPE="{x(self.vtype)}" ACTION="Create">'
              f'<DATE>{self.d:%Y%m%d}</DATE><GUID>v-{self.id}</GUID><VOUCHERTYPENAME>{x(self.vtype)}</VOUCHERTYPENAME>'
              f'<VOUCHERNUMBER>{self.no}</VOUCHERNUMBER><PARTYLEDGERNAME>{x(self.party)}</PARTYLEDGERNAME>'
-             f'<NARRATION>{x(self.narr)}&#13;&#10;</NARRATION><PERSISTEDVIEW>{"Invoice Voucher View" if self.invoice else "Accounting Voucher View"}</PERSISTEDVIEW>'
+             + (f'<NARRATION>{x(self.narr)}&#13;&#10;</NARRATION>' if self.narr else '') + f'<PERSISTEDVIEW>{"Invoice Voucher View" if self.invoice else "Accounting Voucher View"}</PERSISTEDVIEW>'
              f'<ISINVOICE>{"Yes" if self.invoice else "No"}</ISINVOICE>{flags}')
         for item, qty, rate, led, a in self.items:
             s += (f"<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>{x(item)}</STOCKITEMNAME><RATE>{rate:.2f}/Nos</RATE>"
@@ -271,7 +295,22 @@ def transactions():
             vs.append(Vch("Receipt", month + dt.timedelta(days=20), "", "FD interest").line("HDFC Bank Current A/c", 18400).line("Interest Income", -18400))
         month = (month.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
 
-    # things the dashboard must leave out
+    # planted data quality problems (the checks should find each of these)
+    vs.append(Vch("Receipt", dt.date(2026, 9, 12), "Coromandel Grid Co", "Receipt quoting a wrong invoice number")
+              .line("Coromandel Grid Co", -40000, [("INV-9999", "Agst Ref", -40000)]).line("HDFC Bank Current A/c", 40000))
+    for d, amt_ in [(dt.date(2026, 6, 9), 36000.0), (dt.date(2026, 8, 21), 52000.0)]:
+        vs.append(Vch("Sales", d, "Walk-in Customers", "Counter sale of spares")
+                  .line("Walk-in Customers", amt_ * 1.18).line("Sales - Hardware", -amt_)
+                  .line("Output CGST", -amt_ * 0.09).line("Output SGST", -amt_ * 0.09))
+    vs.append(Vch("Payment", dt.date(2026, 5, 2), "", "Site visit advance paid in cash")
+              .line("Travel & Conveyance", 95000).line("Petty Cash", -95000))
+    first_pur = next(v for v in vs if v.vtype == "Purchase" and v.d.month == 7)
+    vs.append(Vch("Purchase", dt.date(2026, 7, 25), "Shakti Electricals", "Cable trays", no=first_pur.no)
+              .line("Shakti Electricals", -59000, [("SHA-DUP1", "New Ref", -59000)]).line("Purchase - Hardware", 50000)
+              .line("Input CGST", 4500).line("Input SGST", 4500))
+    vs.append(Vch("Journal", dt.date(2026, 10, 31), "", "").line("Bank Charges", 1180).line("HDFC Bank Current A/c", -1180))
+
+    # things the tool must leave out
     vs.append(Vch("Sales", dt.date(2026, 7, 10), "Nilgiri Power Systems", "Raised in error", flags={"ISCANCELLED": "Yes"})
               .line("Nilgiri Power Systems", 100000).line("Sales - Software Services", -100000))
     vs.append(Vch("Sales Order", dt.date(2026, 8, 5), "Deccan Infra Projects", "Order for 40 loggers")
@@ -280,10 +319,45 @@ def transactions():
               .line("TDS Payable", 45000).line("HDFC Bank Current A/c", -45000))
     random.shuffle(vs)
     write("Transactions.xml", env("Vouchers", "".join(v.xml() for v in vs)))
-    return len(vs)
+    return vs
+
+
+def closing_position(vs):
+    """Work out Tally's closing balances and open bills as on CLOSE, independently of the tool."""
+    parent = {n: p for n, p, _, _ in LEDGERS}
+    bal = {n: float(ob) for n, _, ob, _ in LEDGERS}
+    bills = {}
+    for led, ref, d, a in opening_bills():
+        bills[(led, ref)] = [a, d]
+    for v in vs:
+        if v.flags.get("ISCANCELLED") == "Yes" or v.vtype == "Sales Order" or v.d > CLOSE:
+            continue
+        for _, led, dr, bl in v.lines:
+            bal[led] += dr
+            for ref, t, a in bl:
+                if t == "On Account":
+                    continue
+                rec = bills.setdefault((led, ref), [0.0, v.d])
+                rec[0] += a
+                rec[1] = min(rec[1], v.d)
+        for _, _, _, led, a in v.items:
+            bal[led] += a
+    pl_groups = {"Sales Accounts", "Purchase Accounts", "Direct Expenses", "Indirect Expenses", "Indirect Incomes",
+                 "Employee Costs", "Office & Admin", "Finance Costs"}
+    pl = sum(b for n, b in bal.items() if parent[n] in pl_groups)          # Dr+ : net loss positive
+    profit = -pl + (CLOSE_STOCK - OPEN_STOCK)
+    for n in bal:
+        if parent[n] in pl_groups:
+            bal[n] = 0.0                                                    # rolled into P&L A/c, as Tally does
+    bal["Profit & Loss A/c"] -= profit
+    open_b = [(led, ref, d, round(a, 2)) for (led, ref), (a, d) in bills.items() if abs(a) >= 0.005]
+    return bal, open_b, profit
 
 
 if __name__ == "__main__":
-    masters()
-    n = transactions()
-    print(f"Wrote sample/Masters.xml and sample/Transactions.xml ({n} vouchers) for {CO}")
+    masters("Masters_Opening.xml", {n: ob for n, _, ob, _ in LEDGERS}, opening_bills(), OPEN_STOCK)
+    vs = transactions()
+    bal, bills, profit = closing_position(vs)
+    masters("Masters_Closing.xml", bal, bills, CLOSE_STOCK)
+    print(f"Wrote Masters_Opening.xml, Transactions.xml ({len(vs)} vouchers), Masters_Closing.xml for {CO}")
+    print(f"Closing as on {CLOSE:%d-%b-%Y}: profit {profit:,.2f}, closing TB + stock = {sum(bal.values()) + CLOSE_STOCK:,.2f}")

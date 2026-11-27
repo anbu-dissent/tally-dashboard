@@ -3,9 +3,10 @@
 Everything is plain, readable Python in `tallydash/`. No AI or internet is used when the tool runs.
 
 ```
-Tally XML ──► parse.py ──► model.py ──► dashboard.py  (HTML)
- (2 files)    clean +      classify,     excel.py      (workbook + CSV zip)
-              flatten      compute
+Tally XML ──► parse.py ──► model.py ──► quality.py ──► dashboard.py  (HTML)
+ (3 files)    clean +      classify,     ~35 data       excel.py      (workbook + CSV zip)
+              flatten      compute,      checks +       app.py        (the local app around it)
+                           reconcile     verdict
 ```
 
 ## 1. Reading the exports (`parse.py`)
@@ -98,26 +99,26 @@ Valid classes: `sales, direct_inc, purchases, direct_exp, indirect_inc, indirect
 | Top vendors | Purchases and expenses in each voucher attributed to the creditor ledger in that voucher (bills booked). Expenses paid directly from bank are not attributed to a vendor |
 | Ageing | Bill-wise: opening bills from the ledger master plus every New Ref / Agst Ref in the year, netted per bill and aged from the bill date to the as-at date. On Account amounts and any balance not tied to a bill (ledgers without bill-wise) show as "On account / unallocated" |
 
-## 6. Closing stock
+## 6. Opening and closing balances
 
-Closing stock is not a voucher; Tally values it inside its reports. If you trade or manufacture, gross profit without it is understated in months you build stock and overstated when you draw it down. Add month-end values (from Tally's Stock Summary, or your own valuation) to `tallydash.json`:
+- **Openings** come from the opening masters (closing balance as opening, as on the day before the FY). If an income or expense ledger arrives with an opening, it is moved into Profit & Loss A/c and flagged.
+- **Closings** shown everywhere are *computed*: opening + vouchers. Tally's closing masters are used only to prove them (see [06_data_quality.md](06_data_quality.md)), never to replace them. That way a mismatch is visible instead of silently papered over.
+- **Ageing** uses Tally's own closing bills when closing masters are loaded, otherwise bills rebuilt from opening bills + vouchers.
+
+## 7. Closing stock
+
+Closing stock is not a voucher; Tally values it inside its reports. When closing masters are loaded, the stock value on the closing date is read from them (stock items, or Stock-in-Hand ledgers) and applied to the last month, so FYTD gross and net profit are right. For a correct *monthly* gross profit, add month-end values (from Tally's Stock Summary) in the app's Advanced settings, or in `tallydash.json`:
 
 ```json
 { "closing_stock": { "2026-04": 1250000, "2026-05": 1310000, "2026-06": 1190000 } }
 ```
 
-Opening stock is taken from the Stock-in-Hand ledger openings (or stock item opening values). The P&L then shows a "Stock change" line. Until you do this, the dashboard shows a warning.
+Opening stock is taken from the opening masters. The P&L then shows a "Stock change" line.
 
-## 7. Data checks
+## 8. Data checks
 
-Shown on the dashboard, printed on screen and in the workbook's `Checks` sheet:
-
-- vouchers in the export, used, and left out (by reason)
-- vouchers where debit ≠ credit (should be 0)
-- total debit − total credit (should be 0)
-- ledgers used in vouchers but missing from the masters export (should be 0)
-- opening balances difference (should be 0; if not, compare with Tally's "Difference in opening balances")
+About 35 checks with a verdict, explained one by one in [06_data_quality.md](06_data_quality.md).
 
 ## Customising the dashboard
 
-The dashboard is a single template: `tallydash/templates/dashboard.html`. Charts are hand-written SVG in plain JavaScript (no libraries, no CDN), so the file works offline and on locked-down office machines. All numbers are in one JSON block at the bottom of the generated file. To add a chart, compute the series in `model.py`, add it to the returned dict, and draw it in the template with the existing `barLine`, `hbar` or `table` helpers. Your AI assistant can do this for you; see [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md).
+The dashboard is a single template: `tallydash/templates/dashboard.html`; the app is `tallydash/templates/app.html`. Charts are hand-written SVG in plain JavaScript (no libraries, no CDN) and fonts are embedded, so the file works offline and on locked-down office machines. Colours: Ink `#0C0C0F` and DA White `#F3F4F5` for surfaces, Cyprus Blue `#133B5C` as the single accent, green/amber/red only on status pills. All numbers are in one JSON block at the bottom of the generated file. To add a chart, compute the series in `model.py`, add it to the returned dict, and draw it in the template with the existing `barLine`, `hbar` or `table` helpers. Your AI assistant can do this for you; see [AI_SETUP_PROMPT.md](AI_SETUP_PROMPT.md).

@@ -141,13 +141,25 @@ def yes(v):
 
 
 # ------------------------------------------------------------------- books --
-def build_books(T, M, company="", cfg=None, as_at=None):
+def build_books(T, M, company="", cfg=None, as_at=None, MC=None, companies=None):
+    """T = transactions, M = opening masters, MC = closing masters (optional).
+
+    Opening masters: exported with "closing balance as opening balance" as on the
+    day before the FY starts, so OPENINGBALANCE = balance at FY start.
+    Closing masters: same export as on the closing date, so OPENINGBALANCE = Tally's
+    own closing balance. It is used only to check the numbers, never to make them.
+    """
     cfg = cfg or dict(DEFAULT_CONFIG)
     warnings = []
+    notes = []
     company = cfg.get("company_name") or company or "Company"
 
-    # ---- groups and classification
+    # ---- groups and classification (closing master adds groups created during the year)
     G = {r["@NAME"]: r for r in rows(M, "GROUP") if r.get("@NAME")}
+    if MC:
+        for r in rows(MC, "GROUP"):
+            if r.get("@NAME") and r["@NAME"] not in G:
+                G[r["@NAME"]] = r
     gmap = {k.lower(): v for k, v in cfg.get("group_map", {}).items()}
     lmap = {k.lower(): v for k, v in cfg.get("ledger_map", {}).items()}
 
@@ -166,32 +178,36 @@ def build_books(T, M, company="", cfg=None, as_at=None):
         ch = chain(g)
         for x in ch:                                   # closest override wins
             if x.lower() in gmap:
-                return gmap[x.lower()], x
+                return gmap[x.lower()], x, "override"
         for x in ch:                                   # closest predefined group wins
             r = G.get(x) or {}
             res = (r.get("@RESERVEDNAME") or r.get("RESERVEDNAME") or "").strip().lower()
             if res in RESERVED:
-                return RESERVED[res], x
+                return RESERVED[res], x, "predefined group"
             if x.lower() in RESERVED:
-                return RESERVED[x.lower()], x
+                return RESERVED[x.lower()], x, "predefined group"
         prim = G.get(ch[-1], {}) if ch else {}
         if yes(prim.get("ISREVENUE")):
             direct = yes(prim.get("AFFECTSGROSSPROFIT"))
             exp = yes(prim.get("ISDEEMEDPOSITIVE"))
-            return ("direct_exp" if exp else "direct_inc") if direct else ("indirect_exp" if exp else "indirect_inc"), (ch[-1] if ch else "")
-        return "other_bs", (ch[-1] if ch else "")
+            return ("direct_exp" if exp else "direct_inc") if direct else ("indirect_exp" if exp else "indirect_inc"), (ch[-1] if ch else ""), "group flags"
+        return "other_bs", (ch[-1] if ch else ""), "fallback"
 
     led_rows = [r for r in rows(M, "LEDGER") if r.get("@NAME")]
     LED = {r["@NAME"]: r for r in led_rows}
+    LEDC = {r["@NAME"]: r for r in rows(MC, "LEDGER") if r.get("@NAME")} if MC else {}
+    new_in_year = sorted(n for n in LEDC if n not in LED)
+    for n in new_in_year:                       # created after the opening date: opening = 0
+        LED[n] = dict(LEDC[n], OPENINGBALANCE="")
     ledger_meta = {}
     for name, r in LED.items():
         parent = r.get("PARENT", "")
         if name.lower() in lmap:
-            b, anchor = lmap[name.lower()], parent
-        elif name.lower() == "profit & loss a/c" or (not parent or parent.lower() == "primary"):
-            b, anchor = ("pl_ac", "") if name.lower() == "profit & loss a/c" else classify_group(parent)
+            b, anchor, how = lmap[name.lower()], parent, "override"
+        elif name.lower() == "profit & loss a/c":
+            b, anchor, how = "pl_ac", "", "predefined ledger"
         else:
-            b, anchor = classify_group(parent)
+            b, anchor, how = classify_group(parent)
         ch = chain(parent)
         # breakdown key: the group just below the anchor group, else the ledger itself
         sub = name
@@ -202,14 +218,39 @@ def build_books(T, M, company="", cfg=None, as_at=None):
             "parent": parent, "primary": ch[-1] if ch else "(Primary)", "bucket": b,
             "statement": BUCKETS[b][0], "path": " > ".join(reversed(ch)), "sub": sub,
             "opening": -inr(r.get("OPENINGBALANCE")),
+            "opening_text": r.get("OPENINGBALANCE") or "",
             "billwise": yes(r.get("ISBILLWISEON")),
-            "gstin": r.get("PARTYGSTIN") or "", "pan": r.get("INCOMETAXNUMBER") or "",
+            "gstin": r.get("PARTYGSTIN") or r.get("GSTIN") or "", "pan": r.get("INCOMETAXNUMBER") or "",
+            "classified_by": how,
         }
+    # GSTIN can sit in a sub-table in newer TallyPrime exports
+    lid_all = {r["_ID"]: r["@NAME"] for r in led_rows}
+    for r in rows(M, "LEDGER.LEDGSTREGDETAILS"):
+        n = lid_all.get(r.get("_PARENT_ID"))
+        if n and r.get("GSTIN") and not ledger_meta[n]["gstin"]:
+            ledger_meta[n]["gstin"] = r["GSTIN"]
+
+    # income/expense ledgers must open at zero; any balance belongs in Profit & Loss A/c
+    pl_moved = []
+    pl_ac_name = next((n for n, mt in ledger_meta.items() if mt["bucket"] == "pl_ac"), None)
+    for n, mt in ledger_meta.items():
+        if mt["statement"] == "P&L" and abs(mt["opening"]) >= 0.005:
+            pl_moved.append((n, mt["opening"]))
+    if pl_moved:
+        if not pl_ac_name:
+            pl_ac_name = "Profit & Loss A/c"
+            ledger_meta[pl_ac_name] = {"parent": "", "primary": "(Primary)", "bucket": "pl_ac", "statement": "BS", "path": "",
+                                       "sub": pl_ac_name, "opening": 0.0, "opening_text": "", "billwise": False, "gstin": "",
+                                       "pan": "", "classified_by": "predefined ledger"}
+        for n, ob in pl_moved:
+            ledger_meta[pl_ac_name]["opening"] += ob
+            ledger_meta[n]["opening"] = 0.0
 
     def meta(name):
         if name not in ledger_meta:
             ledger_meta[name] = {"parent": "", "primary": "(not in master)", "bucket": "unknown", "statement": "BS",
-                                 "path": "", "sub": name, "opening": 0.0, "billwise": False, "gstin": "", "pan": ""}
+                                 "path": "", "sub": name, "opening": 0.0, "opening_text": "", "billwise": False,
+                                 "gstin": "", "pan": "", "classified_by": "missing"}
         return ledger_meta[name]
 
     # ---- voucher types: which vouchers are accounting vouchers
@@ -345,12 +386,21 @@ def build_books(T, M, company="", cfg=None, as_at=None):
     iinc = series("indirect_inc", -1)
     iexp = series("indirect_exp")
 
-    # stock adjustment (only where the user supplied month-end stock values)
-    opening_stock = sum(mt["opening"] for mt in ledger_meta.values() if mt["bucket"] == "stock")
-    if not opening_stock:
-        si = sum(-inr(r.get("OPENINGVALUE")) for r in rows(M, "STOCKITEM"))
-        opening_stock = abs(si)
+    # stock: from Stock-in-Hand ledgers if the company keeps them, else stock item values
+    stock_ledgers = [n for n, mt in ledger_meta.items() if mt["bucket"] == "stock"]
+    def item_value(MM):
+        return abs(sum(-inr(r.get("OPENINGVALUE")) for r in rows(MM, "STOCKITEM")))
+    stock_from_items = not any(abs(ledger_meta[n]["opening"]) > 0.5 for n in stock_ledgers) and not (
+        MC and any(abs(inr(LEDC.get(n, {}).get("OPENINGBALANCE"))) > 0.5 for n in stock_ledgers))
+    opening_stock = item_value(M) if stock_from_items else sum(ledger_meta[n]["opening"] for n in stock_ledgers)
+    closing_stock_tally = None
+    if MC:
+        closing_stock_tally = item_value(MC) if stock_from_items else sum(-inr(LEDC.get(n, {}).get("OPENINGBALANCE")) for n in stock_ledgers)
     cs = {k: float(v) for k, v in (cfg.get("closing_stock") or {}).items()}
+    if MC and months and months[-1] not in cs and (closing_stock_tally or opening_stock):
+        cs[months[-1]] = closing_stock_tally
+        notes.append(f"Closing stock of {closing_stock_tally:,.2f} taken from the closing masters export and applied to "
+                     f"{months[-1]}. Add month-end values in settings for an accurate monthly gross profit.")
     stock_adj, prev = [], opening_stock
     for mm in months:
         if mm in cs:
@@ -359,7 +409,7 @@ def build_books(T, M, company="", cfg=None, as_at=None):
         else:
             stock_adj.append(0.0)
     stock_applied = [mm in cs for mm in months]
-    if (purch and sum(purch) or opening_stock) and not all(stock_applied):
+    if (purch and sum(purch) or opening_stock) and not any(stock_applied):
         warnings.append("Gross profit has no closing-stock adjustment for some months. If you hold stock, add month-end "
                         "values under closing_stock in tallydash.json (see docs/03_dashboard.md).")
 
@@ -430,8 +480,9 @@ def build_books(T, M, company="", cfg=None, as_at=None):
             head.append(["All others", round(rest, 2)])
         return head
 
-    # ---- bill-wise ageing
+    # ---- bills: computed from opening bills + vouchers; Tally's own closing bills if given
     BUCKS = ["0-30", "31-60", "61-90", "91-180", "181-365", ">365"]
+    UNALLOC = "On account / unallocated"
 
     def bucket_of(days):
         for lim, name in [(30, "0-30"), (60, "31-60"), (90, "61-90"), (180, "91-180"), (365, "181-365")]:
@@ -439,12 +490,17 @@ def build_books(T, M, company="", cfg=None, as_at=None):
                 return name
         return ">365"
 
-    lid = {r["_ID"]: r["@NAME"] for r in led_rows}
-    bills = []   # ledger, bill, type, date, amount(Dr+), source
-    for b in rows(M, "LEDGER.BILLALLOCATIONS"):
-        led = lid.get(b.get("_PARENT_ID"))
-        if led:
-            bills.append([led, b.get("NAME") or "(no ref)", "Opening", d8(b.get("BILLDATE")) or fy0, -inr(b.get("OPENINGBALANCE")), "master"])
+    def master_bills(MM):
+        lid_ = {r["_ID"]: r["@NAME"] for r in rows(MM, "LEDGER") if r.get("@NAME")}
+        out = []
+        for b in rows(MM, "LEDGER.BILLALLOCATIONS"):
+            led = lid_.get(b.get("_PARENT_ID"))
+            if led:
+                out.append([led, b.get("NAME") or "(no ref)", "Opening" + (" (Advance)" if yes(b.get("ISADVANCE")) else ""),
+                            d8(b.get("BILLDATE")), -inr(b.get("OPENINGBALANCE")), "master"])
+        return out
+
+    bills = [[l, r, t, d or fy0, a, s_] for l, r, t, d, a, s_ in master_bills(M)]   # ledger, ref, type, date, Dr+, source
     inc = set(included)
     for tab, parent in [("VOUCHER.ALLLEDGERENTRIES.BILLALLOCATIONS", "VOUCHER.ALLLEDGERENTRIES"),
                         ("VOUCHER.LEDGERENTRIES.BILLALLOCATIONS", "VOUCHER.LEDGERENTRIES")]:
@@ -458,44 +514,102 @@ def build_books(T, M, company="", cfg=None, as_at=None):
             name = "(On Account)" if btype.lower() == "on account" else (b.get("NAME") or "(no ref)")
             bills.append([e.get("LEDGERNAME") or "", name, btype, d8(v.get("DATE")), -inr(b.get("AMOUNT")), "voucher"])
 
+    def net_bills(src):
+        per = collections.defaultdict(lambda: {"amount": 0.0, "date": None, "types": set()})
+        for led, ref, btype, d, amt, _ in src:
+            rec = per[(led, ref)]
+            rec["amount"] += amt
+            rec["types"].add(btype)
+            if d and (rec["date"] is None or d < rec["date"]):
+                rec["date"] = d
+        return per
+
+    computed_bills = net_bills(bills)
+    tally_bills = net_bills(master_bills(MC)) if MC else None
+    ageing_source = "Tally closing bills (closing masters)" if MC else "computed from opening bills + vouchers"
+
     def ageing(bucket, sign):
-        names = [n for n, mt in ledger_meta.items() if mt["bucket"] == bucket]
-        per = collections.defaultdict(lambda: collections.defaultdict(lambda: [0.0, None]))
-        for led, ref, btype, d, amt, _ in bills:
-            if led in names or ledger_meta.get(led, {}).get("bucket") == bucket:
-                rec = per[led][ref]
-                rec[0] += amt
-                if d and (rec[1] is None or d < rec[1]):
-                    rec[1] = d
-        totals = {k: 0.0 for k in BUCKS + ["On account / unallocated"]}
+        names = {n for n, mt in ledger_meta.items() if mt["bucket"] == bucket}
+        src = tally_bills if tally_bills is not None else computed_bills
+        per = collections.defaultdict(dict)
+        for (led, ref), rec in src.items():
+            if led in names:
+                per[led][ref] = rec
+        totals = {k: 0.0 for k in BUCKS + [UNALLOC]}
         parties = []
-        for led in set(names) | set(per):
+        for led in names | set(per):
             close = sign * tb.get(led, {}).get("closing", 0.0)
-            if abs(close) < 0.5 and led not in per:
+            if abs(close) < 0.5 and not any(abs(r["amount"]) >= 0.5 for r in per.get(led, {}).values()):
                 continue
             pb = {k: 0.0 for k in totals}
             allocated = 0.0
-            for ref, (amt, d) in per.get(led, {}).items():
-                a = sign * amt
+            for ref, rec in per.get(led, {}).items():
+                a = sign * rec["amount"]
                 if abs(a) < 0.5:
                     continue
                 allocated += a
-                if ref == "(On Account)" or d is None:
-                    pb["On account / unallocated"] += a
+                if ref == "(On Account)" or rec["date"] is None:
+                    pb[UNALLOC] += a
                 else:
-                    pb[bucket_of((as_at - d).days)] += a
-            pb["On account / unallocated"] += close - allocated
+                    pb[bucket_of((as_at - rec["date"]).days)] += a
+            pb[UNALLOC] += close - allocated
             for k in totals:
                 totals[k] += pb[k]
-            if abs(close) >= 0.5:
-                over90 = sum(pb[k] for k in ["91-180", "181-365", ">365"])
-                parties.append({"party": led, "outstanding": round(close, 2), "over_90": round(over90, 2),
-                                "buckets": {k: round(v, 2) for k, v in pb.items()}})
+            over90 = sum(pb[k] for k in ["91-180", "181-365", ">365"])
+            parties.append({"party": led, "outstanding": round(close, 2), "over_90": round(over90, 2),
+                            "unallocated": round(pb[UNALLOC], 2), "billwise": ledger_meta[led]["billwise"],
+                            "buckets": {k: round(v, 2) for k, v in pb.items()}})
         parties.sort(key=lambda p: -p["outstanding"])
         return {k: round(v, 2) for k, v in totals.items()}, parties
 
     ar_buckets, ar_parties = ageing("debtors", 1)
     ap_buckets, ap_parties = ageing("creditors", -1)
+
+    profit_ytd = round(sum(np_), 2)
+
+    # ---- closing reconciliation against Tally's closing masters
+    recon = None
+    if MC:
+        pl_names = [n for n, mt in ledger_meta.items() if mt["statement"] == "P&L"]
+        tally_close = {n: -inr(r.get("OPENINGBALANCE")) for n, r in LEDC.items()}
+        pl_nonzero = sum(1 for n in pl_names if abs(tally_close.get(n, 0.0)) >= 0.5)
+        pl_moved_in_year = sum(1 for n in pl_names if abs(tb.get(n, {}).get("closing", 0.0)) >= 0.5)
+        carried = pl_nonzero == 0 and pl_moved_in_year > 0     # Tally rolled P&L ledgers into Profit & Loss A/c
+        rr = []
+        for n in sorted(set(tb) | set(tally_close)):
+            mt = meta(n)
+            t = tb.get(n, {"opening": 0.0, "dr": 0.0, "cr": 0.0, "closing": 0.0})
+            if mt["statement"] == "P&L" and carried:
+                continue
+            ours = t["closing"]
+            theirs = tally_close.get(n)
+            expected = ours
+            note = ""
+            if mt["bucket"] == "pl_ac" and carried:
+                expected = ours - profit_ytd
+                note = "includes current period profit (Tally carries it into Profit & Loss A/c)"
+            if theirs is None:
+                note = "not in closing masters" if abs(ours) >= 0.5 else note
+                theirs = 0.0
+            rr.append({"ledger": n, "class": mt["bucket"], "group": mt["parent"], "opening": round(t["opening"], 2),
+                       "debit": round(t["dr"], 2), "credit": round(t["cr"], 2), "computed_closing": round(expected, 2),
+                       "tally_closing": round(theirs, 2), "difference": round(theirs - expected, 2), "note": note})
+        tally_profit = None
+        if pl_ac_name or carried:
+            plc = next((r for r in rr if r["class"] == "pl_ac"), None)
+            if plc and carried:
+                tally_profit = round(-(plc["tally_closing"] - (plc["computed_closing"] + profit_ytd)), 2)
+        if not carried:
+            tally_profit = round(-sum(tally_close.get(n, 0.0) for n in pl_names) + (
+                (closing_stock_tally or 0.0) - opening_stock), 2)
+        recon = {
+            "mode": "P&L ledgers carried into Profit & Loss A/c" if carried else "ledger by ledger (including P&L ledgers)",
+            "rows": rr,
+            "mismatched": [r for r in rr if abs(r["difference"]) >= 1],
+            "tally_profit": tally_profit, "tool_profit": profit_ytd,
+            "tally_closing_total": round(sum(tally_close.values()), 2),
+            "closing_stock_tally": closing_stock_tally,
+        }
 
     # ---- balance sheet summary
     bs = collections.OrderedDict()
@@ -506,45 +620,16 @@ def build_books(T, M, company="", cfg=None, as_at=None):
         row = bs.setdefault(mt["bucket"], {"label": BUCKETS[mt["bucket"]][1], "opening": 0.0, "closing": 0.0})
         row["opening"] += t["opening"]
         row["closing"] += t["closing"]
-    profit_ytd = round(sum(np_), 2)
+    if stock_from_items and (opening_stock or cs):
+        bs["stock_items"] = {"label": "Closing stock (stock items)", "opening": opening_stock,
+                             "closing": cs.get(months[-1], opening_stock) if months else opening_stock}
 
     # ---- expense breakdown (YTD)
     exp_break = collections.defaultdict(float)
-    for (b, s), mv in mv_sub.items():
+    for (b, s_), mv in mv_sub.items():
         if b in ("indirect_exp", "direct_exp", "purchases"):
-            exp_break[s] += sum(mv.get(mm, 0.0) for mm in months)
+            exp_break[s_] += sum(mv.get(mm, 0.0) for mm in months)
     exp_break = top(exp_break, 12)
-
-    # ---- checks
-    total_dr = round(sum(x["dr"] for x in gl if x["dr"] > 0), 2)
-    total_cr = round(-sum(x["dr"] for x in gl if x["dr"] < 0), 2)
-    open_diff = round(sum(mt["opening"] for mt in ledger_meta.values()), 2)
-    missing = sorted(n for n, mt in ledger_meta.items() if mt["bucket"] == "unknown")
-    excl_count = collections.Counter(r[4] for r in excluded)
-    checks = [
-        {"check": "Vouchers in export", "value": len(V), "ok": True},
-        {"check": "Vouchers used for figures", "value": len(included), "ok": True},
-    ]
-    for reason, n in sorted(excl_count.items()):
-        checks.append({"check": f"Vouchers left out: {reason}", "value": n, "ok": True})
-    checks += [
-        {"check": "Vouchers where debit does not equal credit", "value": len(unbalanced), "ok": not unbalanced},
-        {"check": "Total debit minus total credit", "value": round(total_dr - total_cr, 2), "ok": abs(total_dr - total_cr) < 1},
-        {"check": "Ledgers used in vouchers but missing from masters export", "value": len(missing), "ok": not missing},
-        {"check": "Opening balances difference (should be 0)", "value": open_diff, "ok": abs(open_diff) < 1},
-        {"check": "Vouchers posted only through ALLLEDGERENTRIES (fallback)", "value": fallback, "ok": True},
-    ]
-    if missing:
-        warnings.append(f"{len(missing)} ledger(s) appear in vouchers but not in the masters file, e.g. {missing[:3]}. "
-                        "Re-export All Masters.")
-    if abs(open_diff) >= 1:
-        warnings.append(f"Opening balances do not net to zero (difference {open_diff:,.2f}). Compare with Tally's Trial "
-                        "Balance on the first day of the year; check the masters export period and any forex openings.")
-    if excl_count.get("before FY start") or excl_count.get("after FY end"):
-        warnings.append("Some vouchers fall outside the financial year and were left out. Export one FY at a time, "
-                        "or set fy_start in tallydash.json.")
-    if unbalanced:
-        warnings.append(f"{len(unbalanced)} voucher(s) do not balance. See the Unbalanced sheet in the workbook.")
 
     days = (min(as_at, end) - fy0).days + 1
     rev_ytd = sum(sales) + sum(dinc)
@@ -558,10 +643,10 @@ def build_books(T, M, company="", cfg=None, as_at=None):
         "days": days,
     }
 
-    return {
+    B = {
         "company": company, "fy_start": fy0.isoformat(), "fy_end": fy1.isoformat(), "as_at": as_at.isoformat(),
         "first_voucher": min(x["date"] for x in gl).isoformat(), "last_voucher": last.isoformat(),
-        "generated": dt.date.today().isoformat(), "currency": cfg.get("currency_symbol", "₹"),
+        "generated": dt.date.today().isoformat(), "currency": cfg.get("currency_symbol", "\u20b9"),
         "months": months,
         "pl": {"sales": sales, "direct_inc": dinc, "purchases": purch, "direct_exp": dexp, "stock_adj": stock_adj,
                "stock_applied": stock_applied, "gross_profit": gp, "indirect_inc": iinc, "indirect_exp": iexp,
@@ -570,15 +655,25 @@ def build_books(T, M, company="", cfg=None, as_at=None):
         "cash": {"cash_bank": cash_bank, "od": od, "inflow": cash_in, "outflow": cash_out},
         "wc": {"receivables": receivables, "payables": payables},
         "kpi": kpi,
-        "ar": {"buckets": ar_buckets, "parties": ar_parties[:top_n * 2]},
-        "ap": {"buckets": ap_buckets, "parties": ap_parties[:top_n * 2]},
+        "ar": {"buckets": ar_buckets, "parties": ar_parties[:top_n * 2], "source": ageing_source},
+        "ap": {"buckets": ap_buckets, "parties": ap_parties[:top_n * 2], "source": ageing_source},
         "top_customers": top(cust, top_n), "top_vendors": top(vend, top_n),
         "expense_breakdown": exp_break,
         "bs": [{"bucket": k, **{kk: (round(vv, 2) if isinstance(vv, float) else vv) for kk, vv in v.items()}} for k, v in bs.items()],
         "profit_ytd": profit_ytd,
-        "checks": checks, "warnings": warnings,
-        # detail for the workbook (not sent to the dashboard)
+        "notes": notes, "warnings": warnings,
+        "files": {"closing_masters": bool(MC)},
+        # detail for checks and the workbook (not sent to the dashboard)
         "_gl": gl, "_tb": tb, "_ledger_meta": ledger_meta, "_bills": bills, "_excluded": excluded,
         "_unbalanced": unbalanced, "_groups": G, "_vouchers": V, "_included": included,
-        "_ar_all": ar_parties, "_ap_all": ap_parties,
+        "_ar_all": ar_parties, "_ap_all": ap_parties, "_recon": recon,
+        "_computed_bills": computed_bills, "_tally_bills": tally_bills, "_pl_moved": pl_moved,
+        "_new_in_year": new_in_year, "_opening_stock": opening_stock, "_stock_from_items": stock_from_items,
+        "_fallback": fallback, "_per_v": per_v, "_cfg": cfg, "_fy0": fy0, "_as_at": as_at,
     }
+    B["_companies"] = companies or {}
+    B["_vbase"] = {vid: (base_type(V[vid].get("VOUCHERTYPENAME") or "") if VT else (V[vid].get("VOUCHERTYPENAME") or ""))
+                   for vid in included}
+    from .quality import run_checks
+    run_checks(B, T, M, MC)
+    return B

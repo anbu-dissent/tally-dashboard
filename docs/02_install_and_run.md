@@ -1,69 +1,71 @@
 # Step 2: Install and run
 
-You need Python 3.9 or later. Everything runs on your own computer.
+There are two ways to run it. Both do exactly the same thing on your own computer.
 
-## Windows (most Tally users)
+## Option A: the ready-made app (no Python needed)
 
-1. **Install Python** from https://www.python.org/downloads/. On the first installer screen, tick **"Add python.exe to PATH"**.
-2. **Download this project.** On the GitHub page click **Code > Download ZIP**, then unzip it, e.g. to `C:\tally-dashboard`.
-3. **Put your two exports** in `C:\tally-dashboard\data\` (see [01_export_from_tally.md](01_export_from_tally.md)).
-4. **Double-click `run.bat`.** The first run installs two libraries (`lxml`, `openpyxl`). It then builds everything and opens the dashboard in your browser.
+1. Go to the **Releases** page of this repository and download `TallyDashboard-windows.zip` (or `-macos.zip`).
+2. Unzip it anywhere, e.g. `C:\TallyDashboard`.
+3. Double-click **TallyDashboard.exe**. A small black window opens (keep it open; it is the app's engine) and the app opens in your browser.
 
-That's it. Re-export from Tally and double-click `run.bat` whenever you want a refresh.
+Windows SmartScreen may warn that the app is from an unknown publisher, because it is not code-signed. Click *More info > Run anyway*, or use Option B if your IT policy does not allow unsigned apps. You can read every line of the source in this repository.
 
-## Mac / Linux, or if you prefer the command line
+## Option B: run from source (Python)
 
-```bash
-git clone https://github.com/<your-account>/tally-dashboard.git
-cd tally-dashboard
-python3 -m pip install -r requirements.txt
-python3 -m tallydash --txn data/Transactions.xml --masters data/Masters.xml
-```
+1. Install **Python 3.9+** from https://www.python.org/downloads/ and tick **Add python.exe to PATH** on the first screen.
+2. On this repository's page click **Code > Download ZIP**, and unzip.
+3. Double-click **run.bat** (Mac/Linux: `./run.sh`). The first run installs two libraries (`lxml`, `openpyxl`), then the app opens in your browser.
 
-Or `./run.sh`.
+## Using the app
 
-## Try it first with the sample company
+| Step | What you do |
+|---|---|
+| 1. Load your Tally exports | Drop the three XML files on their cards. Each card shows the exact Tally export settings. |
+| 2. Confirm the dates | The closing date is pre-filled from the last voucher. Set it to the *Closing balance as on* date you used. |
+| 3. Run checks and build | One button. Progress and a log appear below it. |
+| 4. Results | A data-quality verdict, headline numbers, every check with why it matters and how to fix it, and buttons for the dashboard, the Excel pack, the raw CSVs and the output folder. |
 
-A made-up company ("Demo Engineering Pvt Ltd") is included so you can see the output before touching your own books:
+Click **Quit** (top right) or close the black window to stop the app.
 
-```bash
-python -m tallydash --txn sample/Transactions.xml --masters sample/Masters.xml --as-at 2026-11-27 --out out_sample
-```
+Your files are copied into the app's `data` folder and the outputs go to `out`. Nothing is uploaded anywhere: the app listens only on `127.0.0.1` (this computer).
 
-## What you get (in the `out` folder)
+## Outputs (in `out`)
 
 | File | Use |
 |---|---|
-| `<Company>_FY2026-27_dashboard.html` | The dashboard. One file, works offline, opens in any browser. You can email it or print it to PDF. |
-| `<Company>_FY2026-27_data_pack.xlsx` | Accountant's workbook: checks, GL lines, trial balance, month-wise P&L, balance sheet summary, vouchers, ledgers, groups, bills, receivables/payables ageing, excluded and unbalanced vouchers. Totals are live formulas. |
-| `<Company>_FY2026-27_raw_tables_csv.zip` | Every Tally table flattened to CSV, if you want to build your own Power BI / Excel model. |
+| `<Company>_FY2026-27_dashboard.html` | The dashboard. One file, works offline, opens in any browser; email it or print it to PDF. |
+| `<Company>_FY2026-27_data_pack.xlsx` | Checks (with a sheet per finding), closing reconciliation, GL lines, trial balance, month-wise P&L, balance sheet summary, vouchers, ledgers, groups, bills, receivables/payables ageing, excluded and unbalanced vouchers. Totals are live formulas. |
+| `<Company>_FY2026-27_raw_tables_csv.zip` | Every Tally table from all three files as CSV, for your own Power BI or Excel model. |
 
-The run also prints the data checks. **Read them.** All should say OK before you rely on the numbers.
+## Command line (for automation)
 
-## Options
-
-```
-python -m tallydash --help
-
---txn FILE        Transactions XML (default: newest data/Transactions*.xml or data/DayBook*.xml)
---masters FILE    Masters XML (default: newest data/Master*.xml)
---config FILE     Settings file (default: tallydash.json if present)
---as-at DATE      YYYY-MM-DD; vouchers after this date are left out and ageing is computed to this date (default: today)
---out DIR         Output folder (default: out)
---reuse           Skip re-reading the XML; useful after editing tallydash.json
---no-excel        Dashboard only
---json            Also write the dashboard data as JSON (for your own tools)
---shards N        Parallel parser processes (default: number of CPU cores, max 8)
+```bash
+python -m tallydash build --opening data/Masters_Opening.xml --txn data/Transactions.xml \
+                          --closing data/Masters_Closing.xml --as-at 2026-11-30
 ```
 
-## Settings file (optional)
+It prints the verdict and every check, and exits with code 2 if a critical check fails (handy for scheduled runs).
 
-Copy `config.example.json` to `tallydash.json` and edit. You need it only if:
+```
+--opening FILE   opening masters (default: newest data/Masters_Opening*.xml)
+--txn FILE       transactions (default: newest data/Transactions*.xml or DayBook*.xml)
+--closing FILE   closing masters (default: newest data/Masters_Closing*.xml)
+--as-at DATE     closing date, YYYY-MM-DD (default: last voucher date)
+--config FILE    settings (default: tallydash.json)
+--out DIR        output folder (default: out)
+--reuse          skip re-reading XML after changing settings
+--no-excel, --json, --shards N
+```
 
-- you use **custom groups that Tally cannot classify** (rare; see [03_dashboard.md](03_dashboard.md)),
-- you want **closing stock** reflected in gross profit,
-- your FY does not start in April.
+## Settings
 
-Then run again with `--reuse` (fast, no re-parsing).
+Most people need none. The app's *Advanced settings* writes them to `tallydash.json`; you can also copy `config.example.json`. Use them for month-end closing stock, classification overrides, or a financial year that does not start in April. See [03_dashboard.md](03_dashboard.md).
 
-Next: [03_dashboard.md](03_dashboard.md) (how each number is calculated) and [04_verify_against_tally.md](04_verify_against_tally.md) (do this once before sharing anything).
+## Try it with the sample company first
+
+`sample/` holds a made-up company ("Demo Engineering Pvt Ltd") with all three files, including a few planted data problems. Load them in the app with closing date 30-Nov-2026, or:
+
+```bash
+python -m tallydash build --opening sample/Masters_Opening.xml --txn sample/Transactions.xml \
+                          --closing sample/Masters_Closing.xml --as-at 2026-11-30 --out out_sample
+```
