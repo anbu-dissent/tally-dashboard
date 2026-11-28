@@ -52,12 +52,12 @@ class AppShell(unittest.TestCase):
         class H:
             stopped = False
             def shutdown(self): self.stopped = True
-        h = H()
+        h, real_sleep = H(), time.sleep
         A.LAST_PING.update(t=time.time() - 300, bye=None)      # five silent minutes: window minimised
-        with mock.patch.object(A.time, "sleep", lambda s: time.sleep(0.01)):
+        with mock.patch.object(A.time, "sleep", lambda s: real_sleep(0.01)):
             th = threading.Thread(target=A._watchdog, args=(h, 0.05, 1800), daemon=True)
             th.start()
-            time.sleep(0.2)
+            real_sleep(0.2)
             self.assertFalse(h.stopped)
             A.LAST_PING["bye"] = time.time()                     # window closed
             th.join(2)
