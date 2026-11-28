@@ -284,8 +284,11 @@ function upload(kind, file, card){
   x.open('POST', '/api/upload?kind=' + kind);
   x.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
   x.upload.onprogress = e => { if (e.lengthComputable) bar.style.width = (e.loaded/e.total*100) + '%'; };
-  x.onload = () => { STATE = JSON.parse(x.responseText); renderFiles(); };
-  x.onerror = () => alert('Could not load the file. Is the app window still open?');
+  x.onload = () => { try { STATE = JSON.parse(x.responseText); } catch (e) {} renderFiles();
+    if (x.status !== 200) notice(`Could not load ${file.name}. Check that it is not open in another program and try again.`); };
+  x.onerror = async () => { renderFiles();
+    try { await fetch('/api/ping'); notice(`Could not load ${file.name}. Check that the file still exists and is not open in another program, then try again.`); }
+    catch (e) { engineStopped(); } };
   x.send(file);
 }
 async function loadSample(){ STATE = await (await fetch('/api/load-sample', {method:'POST'})).json(); $('asAt').value = '2026-11-30'; renderFiles(); }
@@ -376,7 +379,20 @@ document.querySelectorAll('.chip').forEach(b => b.onclick = () => {
 async function quitApp(){ if (!confirm('Close Tally Dashboard?')) return; await fetch('/api/quit', {method:'POST'});
   document.body.innerHTML = '<div style="padding:80px;text-align:center;font-family:Sora,Arial">Tally Dashboard has stopped. You can close this tab.</div>'; }
 
-setInterval(() => fetch('/api/ping').catch(() => {}), 4000); fetch('/api/ping');
+function notice(msg){
+  let n = $('notice');
+  if (!n){ n = document.createElement('div'); n.id = 'notice';
+    n.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:50;background:#0C0C0F;color:#F3F4F5;padding:14px 24px;font-size:14px;text-align:center;border-top:3px solid #8a6a1e';
+    document.body.appendChild(n); }
+  n.textContent = msg; n.style.display = 'block';
+}
+function engineStopped(){ notice('Tally Dashboard has stopped running in the background. Close this window and open Tally Dashboard again. Files you already loaded are kept.'); }
+let missed = 0;
+function ping(){ fetch('/api/ping').then(() => { if (missed >= 2 && $('notice')) $('notice').style.display = 'none'; missed = 0; })
+  .catch(() => { if (++missed >= 2) engineStopped(); }); }
+setInterval(ping, 4000); ping();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+window.addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch (e) {} });
 (async function init(){
   STATE = await (await fetch('/api/state')).json();
   const c = STATE.config || {};

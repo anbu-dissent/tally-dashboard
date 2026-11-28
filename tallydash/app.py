@@ -48,7 +48,7 @@ KINDS = {
 COMPANY_RE = re.compile(r"<SVCURRENTCOMPANY>([^<]+)</SVCURRENTCOMPANY>")
 DATE_RE = re.compile(r"<DATE>(\d{8})</DATE>")
 
-LAST_PING = {"t": None}
+LAST_PING = {"t": None, "bye": None}
 JOB = {"running": False, "stage": "", "pct": 0, "log": [], "error": None, "summary": None, "files": {}, "started": None}
 LOCK = threading.Lock()
 
@@ -220,6 +220,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read().replace("__VERSION__", __version__), "text/html; charset=utf-8")
         if u.path == "/api/ping":
             LAST_PING["t"] = time.time()
+            LAST_PING["bye"] = None
             return self._send(200, {"ok": True})
         if u.path.startswith("/static/"):
             name = os.path.basename(u.path)
@@ -316,6 +317,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/open-folder":
             _open_folder(OUT if (q.get("which") or ["out"])[0] == "out" else DATA)
             return self._send(200, {"ok": True})
+        if u.path == "/api/bye":                 # the window is closing (or reloading)
+            LAST_PING["bye"] = time.time()
+            return self._send(200, {"ok": True})
         if u.path == "/api/quit":
             self._send(200, {"ok": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -373,12 +377,27 @@ def open_window(url):
     return False
 
 
-def _watchdog(httpd, grace=40):
-    """Stop the engine once the app window has been closed (no heartbeat for `grace` seconds)."""
+def _watchdog(httpd, close_grace=10, idle_grace=1800):
+    """Stop the engine once the app window has been closed.
+
+    The window says goodbye when it closes; if no heartbeat follows within `close_grace`
+    seconds (a reload would send one), stop. A missing heartbeat alone is not proof:
+    browsers slow timers to about one a minute in minimised or covered windows, which is
+    exactly what happens while the user is in Tally exporting. So silence alone stops the
+    engine only after `idle_grace` seconds, and never straight after the computer wakes.
+    """
+    last = time.time()
     while True:
         time.sleep(5)
-        t = LAST_PING["t"]
-        if t and time.time() - t > grace and not JOB["running"]:
+        now = time.time()
+        if now - last > 30:                      # computer was asleep: give the window time to report in
+            LAST_PING["t"] = now
+            LAST_PING["bye"] = None
+        last = now
+        if JOB["running"]:
+            continue
+        t, bye = LAST_PING["t"], LAST_PING["bye"]
+        if (bye and now - bye > close_grace) or (t and now - t > idle_grace):
             httpd.shutdown()
             return
 

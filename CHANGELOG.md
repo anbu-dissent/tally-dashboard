@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (Nov 2026): app no longer stops while you are in Tally
+
+- Fixed "Could not load the file. Is the app window still open?". The app stopped itself after 40 seconds without a signal from its window, and browsers slow that signal down when the window is minimised or covered, which is what happens while you export from Tally. The app now stops when the window is actually closed, or after 30 minutes of silence.
+- Waking the computer from sleep no longer stops the app.
+- If the app does stop, the window says so and tells you to reopen it. No more pop-up alerts.
+
 ## 0.3.0 (Nov 2026): hardened against customised Tally data
 
 Found by testing on a real company and a stress test of ~40 synthetic Tally customisations.
