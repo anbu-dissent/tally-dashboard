@@ -133,7 +133,7 @@
   <div class="wrap bar">
     <div class="brand"><b>Tally Dashboard</b><span>v__VERSION__</span></div>
     <div class="right"><span>Runs on this computer. Your data does not leave it.</span>
-      <button class="btn ghost" onclick="fetch('/api/open-folder?which=out',{method:'POST'})">Files</button>
+      <button class="btn ghost" onclick="api('/api/open-folder?which=out',{method:'POST'})">Files</button>
       <button class="btn ghost" onclick="quitApp()">Quit</button></div>
   </div>
   <div class="wrap hero">
@@ -284,15 +284,29 @@ function upload(kind, file, card){
   x.open('POST', '/api/upload?kind=' + kind);
   x.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
   x.upload.onprogress = e => { if (e.lengthComputable) bar.style.width = (e.loaded/e.total*100) + '%'; };
-  x.onload = () => { try { STATE = JSON.parse(x.responseText); } catch (e) {} renderFiles();
-    if (x.status !== 200) notice(`Could not load ${file.name}. Check that it is not open in another program and try again.`); };
+  x.onload = () => {
+    let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status === 200 && d.files){
+      STATE = d; hideNotice(); $('results').style.display = 'none';
+      if (kind === 'txn'){ const t = d.files.txn || {}; $('fyStart').value = '';
+        $('asAt').value = t.last_date ? `${t.last_date.slice(0,4)}-${t.last_date.slice(4,6)}-${t.last_date.slice(6)}` : ''; }
+    } else notice(d.error || `Could not load ${file.name}. Try again.`);
+    renderFiles(); };
   x.onerror = async () => { renderFiles();
     try { await fetch('/api/ping'); notice(`Could not load ${file.name}. Check that the file still exists and is not open in another program, then try again.`); }
     catch (e) { engineStopped(); } };
   x.send(file);
 }
-async function loadSample(){ STATE = await (await fetch('/api/load-sample', {method:'POST'})).json(); $('asAt').value = '2026-11-30'; renderFiles(); }
-async function removeFile(kind){ STATE = await (await fetch('/api/remove?kind=' + kind, {method:'POST'})).json(); renderFiles(); }
+// Every call to the engine goes through here: a dead engine or a refusal becomes a visible message, never a silent no-op.
+async function api(path, opts){
+  let r;
+  try { r = await fetch(path, opts); } catch (e) { engineStopped(); throw e; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok){ notice(d.error || 'That did not work. Try again.'); throw new Error(d.error || r.status); }
+  return d;
+}
+async function loadSample(){ STATE = await api('/api/load-sample', {method:'POST'}); $('asAt').value = '2026-11-30'; $('fyStart').value = ''; $('results').style.display = 'none'; renderFiles(); }
+async function removeFile(kind){ STATE = await api('/api/remove?kind=' + kind, {method:'POST'}); $('results').style.display = 'none'; renderFiles(); }
 
 async function saveConfig(){
   const cfg = {as_at: $('asAt').value, fy_start: $('fyStart').value};
@@ -300,20 +314,23 @@ async function saveConfig(){
   catch(e){ throw new Error('Closing stock is not valid JSON: ' + e.message); }
   try { const g = $('gmap').value.trim() ? JSON.parse($('gmap').value) : {}; cfg.group_map = g.group_map || null; cfg.ledger_map = g.ledger_map || null; }
   catch(e){ throw new Error('Classification overrides are not valid JSON: ' + e.message); }
-  await fetch('/api/config', {method:'POST', body: JSON.stringify(cfg)});
+  await api('/api/config', {method:'POST', body: JSON.stringify(cfg)});
 }
 
 async function runJob(){
   $('err').style.display = 'none';
   try { await saveConfig(); } catch(e){ $('err').textContent = e.message; $('err').style.display = 'block'; return; }
-  const r = await fetch('/api/run', {method:'POST', body: JSON.stringify({as_at: $('asAt').value})});
-  if (!r.ok){ $('err').textContent = 'A run is already in progress.'; $('err').style.display = 'block'; return; }
+  try { await api('/api/run', {method:'POST', body: JSON.stringify({as_at: $('asAt').value})}); } catch (e) { return; }
+  hideNotice(); pollFails = 0;
   $('runBtn').disabled = true; $('log').style.display = 'block'; $('results').style.display = 'none';
   clearInterval(polling); polling = setInterval(poll, 500);
 }
 
+let pollFails = 0;
 async function poll(){
-  const j = await (await fetch('/api/job')).json();
+  let j;
+  try { j = await (await fetch('/api/job')).json(); pollFails = 0; }
+  catch (e) { if (++pollFails >= 6){ clearInterval(polling); $('runBtn').disabled = false; $('stage').textContent = 'Stopped.'; engineStopped(); } return; }
   $('pbar').style.width = (j.pct||0) + '%';
   $('stage').textContent = j.stage || '';
   $('log').textContent = (j.log||[]).join('\n'); $('log').scrollTop = 1e9;
@@ -337,7 +354,7 @@ function showResults(S, files, when){
   $('actions').innerHTML = (files.dashboard ? `<a class="btn primary" href="${files.dashboard}" target="_blank">Open dashboard →</a>` : '')
     + (files.workbook ? `<a class="btn" href="${files.workbook}">Download Excel data pack</a>` : '')
     + (files.raw_csv ? `<a class="btn" href="${files.raw_csv}">Download raw tables (CSV)</a>` : '')
-    + `<button class="btn" onclick="fetch('/api/open-folder?which=out',{method:'POST'})">Open output folder</button>`;
+    + `<button class="btn" onclick="api('/api/open-folder?which=out',{method:'POST'})">Open output folder</button>`;
   $('notes').innerHTML = (S.notes||[]).map(n => '• ' + esc(n)).join('<br>');
   window._S = S; renderChecks();
 }
@@ -376,8 +393,15 @@ function renderChecks(){
 document.querySelectorAll('.chip').forEach(b => b.onclick = () => {
   document.querySelectorAll('.chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); filter = b.dataset.f; renderChecks(); });
 
-async function quitApp(){ if (!confirm('Close Tally Dashboard?')) return; await fetch('/api/quit', {method:'POST'});
-  document.body.innerHTML = '<div style="padding:80px;text-align:center;font-family:Sora,Arial">Tally Dashboard has stopped. You can close this tab.</div>'; }
+async function quitApp(){ if (!confirm('Close Tally Dashboard?')) return;
+  try { await fetch('/api/quit', {method:'POST'}); } catch (e) {}
+  quitting = true;
+  document.body.innerHTML = '<div style="padding:80px;text-align:center;font-family:Sora,Arial">Tally Dashboard has stopped. You can close this window.</div>';
+  window.close(); }
+let quitting = false;
+function hideNotice(){ if ($('notice')) $('notice').style.display = 'none'; }
+// A file dropped outside a card must not replace the app with the raw file.
+['dragover','drop'].forEach(e => window.addEventListener(e, ev => ev.preventDefault()));
 
 function notice(msg){
   let n = $('notice');
@@ -386,7 +410,7 @@ function notice(msg){
     document.body.appendChild(n); }
   n.textContent = msg; n.style.display = 'block';
 }
-function engineStopped(){ notice('Tally Dashboard has stopped running in the background. Close this window and open Tally Dashboard again. Files you already loaded are kept.'); }
+function engineStopped(){ if (quitting) return; notice('Tally Dashboard has stopped running in the background. Close this window and open Tally Dashboard again. Files you already loaded are kept.'); }
 let missed = 0;
 function ping(){ fetch('/api/ping').then(() => { if (missed >= 2 && $('notice')) $('notice').style.display = 'none'; missed = 0; })
   .catch(() => { if (++missed >= 2) engineStopped(); }); }
@@ -394,7 +418,7 @@ setInterval(ping, 4000); ping();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
 window.addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch (e) {} });
 (async function init(){
-  STATE = await (await fetch('/api/state')).json();
+  STATE = await api('/api/state');
   const c = STATE.config || {};
   if (c.fy_start) $('fyStart').value = c.fy_start;
   if (c.closing_stock) $('stock').value = JSON.stringify(c.closing_stock);

@@ -55,7 +55,7 @@ Works for any company on TallyPrime (and Tally.ERP 9 with a manual check). No se
 | **Windows** | Download **TallyDashboard-Windows.exe** from [Releases](../../releases/latest) and double-click it. |
 | **Mac** | Download **TallyDashboard-macOS.zip** from [Releases](../../releases/latest), unzip, open *Tally Dashboard*. |
 
-No installation, no Python, no admin rights. The app opens in its own window; your files stay in *Documents › Tally Dashboard*. First run on Windows: if SmartScreen warns, click *More info › Run anyway* (the app is open source but not code-signed).
+No installation, no Python, no admin rights. Needs Windows 10 or 11 (64-bit) with Edge or Chrome; the Mac build is for Apple Silicon (on older Windows or Intel Macs, [run from source](docs/02_install_and_run.md)). The first start takes 5 to 15 seconds. The app opens in its own window; your files stay in *Documents › Tally Dashboard* (the *Files* button opens the folder). First run on Windows: if SmartScreen warns, click *More info › Run anyway* (the app is open source but not code-signed).
 
 **New here? Read the illustrated [Setup Guide (PDF)](docs/Tally-Dashboard-Setup-Guide.pdf)**: ten minutes from Tally to a checked dashboard.
 

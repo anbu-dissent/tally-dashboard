@@ -6,6 +6,18 @@
 - Waking the computer from sleep no longer stops the app.
 - If the app does stop, the window says so and tells you to reopen it. No more pop-up alerts.
 
+Found by a point-of-failure review of the app itself (not the accounting):
+- **Sample then real data.** Loading your own file after trying the sample now removes the sample files and resets the as-at date. Before, the sample's 30-Nov-2026 as-at date silently carried over to your company.
+- **Excel pack open during a re-run.** The run no longer fails; a new time-stamped pack is written beside the open one.
+- **Antivirus or low memory stopping the helper processes.** The files are then read in one process instead of failing.
+- **Blocked Documents folder** (Windows Controlled folder access). The app falls back to another folder instead of failing silently, and a start-up failure now shows a message box.
+- **Double-click twice / updating.** A second launch brings the running window forward; a newer version replaces an older engine still running. Two copies can no longer share a port on Windows.
+- **File dropped outside a card** no longer replaces the app with the raw XML.
+- **Files cannot be changed during a run**, an upload cut off midway is rejected, and every button reports a stopped engine instead of doing nothing.
+- Errors are in plain words (file open elsewhere, out of memory, disk full) and logged to `app.log`.
+- The browser profile for the app window moved out of Documents to the local app-data folder. The parsed scratch copy of the books is deleted after each run.
+- Other websites open in your browser cannot send commands to the app.
+
 ## 0.3.0 (Nov 2026): hardened against customised Tally data
 
 Found by testing on a real company and a stress test of ~40 synthetic Tally customisations.

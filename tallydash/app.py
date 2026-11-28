@@ -33,8 +33,42 @@ def _documents():
 
 SAMPLE = os.path.join(sys._MEIPASS, "sample") if FROZEN else os.path.join(os.path.dirname(PKG), "sample")
 
-# The installed app keeps its files in Documents\Tally Dashboard: always writable, no admin rights needed.
-BASE = os.path.join(_documents(), "Tally Dashboard") if FROZEN else os.path.dirname(PKG)
+def _writable(folder):
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".write-test")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def _local_dir():
+    """A per-user folder that is never cloud-synced (browser profile lives here)."""
+    home = os.path.expanduser("~")
+    if sys.platform.startswith("win"):
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local"), "Tally Dashboard")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Application Support", "Tally Dashboard")
+    return os.path.join(home, ".tally-dashboard")
+
+
+def _pick_base():
+    """Documents\\Tally Dashboard, unless it cannot be written (e.g. Windows 'Controlled folder access'
+    blocks unsigned apps from Documents). Then fall back instead of failing silently."""
+    import tempfile
+    for cand in (os.path.join(_documents(), "Tally Dashboard"), _local_dir(),
+                 os.path.join(os.path.expanduser("~"), "Tally Dashboard"),
+                 os.path.join(tempfile.gettempdir(), "Tally Dashboard")):
+        if _writable(cand):
+            return cand
+    raise OSError("Tally Dashboard could not find a folder it is allowed to write to.")
+
+
+BASE = _pick_base() if FROZEN else os.path.dirname(PKG)
+LOCAL = (_local_dir() if _writable(_local_dir()) else BASE) if FROZEN else BASE
 DATA = os.path.join(BASE, "data")
 OUT = os.path.join(BASE, "out")
 CONFIG = os.path.join(BASE, "tallydash.json")
@@ -93,15 +127,26 @@ def _sniff(path):
         else:
             info["kind_guess"] = "transactions" if re.search(r"<VOUCHER[ >]", text) else (
                 "masters" if re.search(r"<(LEDGER|GROUP)[ >]", text) else "unknown")
-        if info["kind_guess"] == "transactions" and size < 400_000_000:
+        if info["kind_guess"] == "transactions":
+            import codecs
+            enc = "utf-16" if head[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-16-le" if head[1:2] == b"\x00" else "utf-8")
+            dec = codecs.getincrementaldecoder(enc)(errors="ignore")
+            lo, hi, n, tail = None, None, 0, ""
             with open(path, "rb") as f:
-                b = f.read()
-            t = b.decode("utf-16", errors="ignore") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else (
-                b.decode("utf-16-le", errors="ignore") if b[1:2] == b"\x00" else b.decode("utf-8", errors="ignore"))
-            dates = DATE_RE.findall(t)
-            if dates:
-                info["first_date"], info["last_date"] = min(dates), max(dates)
-                info["vouchers"] = t.count("<VOUCHER ")
+                while True:
+                    raw = f.read(8 << 20)
+                    buf = tail + dec.decode(raw, final=not raw)
+                    for m in DATE_RE.finditer(buf):
+                        if m.end() > len(tail):
+                            d = m.group(1)
+                            lo = d if lo is None or d < lo else lo
+                            hi = d if hi is None or d > hi else hi
+                    n += sum(1 for m in re.finditer("<VOUCHER ", buf) if m.end() > len(tail))
+                    tail = buf[-40:]
+                    if not raw:
+                        break
+            if lo:
+                info["first_date"], info["last_date"], info["vouchers"] = lo, hi, n
     except OSError:
         pass
     return info
@@ -161,10 +206,24 @@ def _run_job(params):
         with LOCK:
             JOB["error"] = str(e)
     except Exception as e:  # noqa: BLE001 - show any failure to the user
+        tb = traceback.format_exc()
+        print(dt.datetime.now().isoformat(timespec="seconds"), "run failed\n" + tb)
+        if isinstance(e, PermissionError):
+            msg = ("A file is open in another program or cannot be written: "
+                   f"{getattr(e, 'filename', '') or e}. Close it (usually the Excel pack) and run again.")
+        elif isinstance(e, MemoryError):
+            msg = ("This computer ran out of memory while reading the files. Close other programs and run again, "
+                   "or export a shorter period from Tally.")
+        elif isinstance(e, OSError) and getattr(e, "errno", None) == 28:
+            msg = "The disk is full. Free some space and run again."
+        else:
+            msg = f"{type(e).__name__}: {e}"
         with LOCK:
-            JOB["error"] = f"{type(e).__name__}: {e}"
-            JOB["log"].append(traceback.format_exc())
+            JOB["error"] = msg
+            JOB["log"].append(tb)
     finally:
+        import shutil
+        shutil.rmtree(os.path.join(OUT, "_work"), ignore_errors=True)   # parsed scratch copy of the books
         with LOCK:
             JOB["running"] = False
 
@@ -211,7 +270,33 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
+    def _safely(self, fn):
+        try:
+            return fn()
+        except (BrokenPipeError, ConnectionError):
+            return None
+        except Exception as e:  # noqa: BLE001 - answer with the reason instead of dropping the connection
+            print(dt.datetime.now().isoformat(timespec="seconds"), self.command, self.path, "failed\n" + traceback.format_exc())
+            msg = (f"Cannot write to the app folder ({BASE}). Check disk space and antivirus 'folder protection'."
+                   if isinstance(e, OSError) else f"{type(e).__name__}: {e}")
+            try:
+                return self._send(500, {"error": msg})
+            except Exception:  # noqa: BLE001
+                return None
+
     def do_GET(self):
+        return self._safely(self._get)
+
+    def do_POST(self):
+        return self._safely(self._post)
+
+    def _busy(self):
+        if JOB["running"]:
+            self._send(409, {"error": "A run is in progress. Wait for it to finish, then change the files."})
+            return True
+        return False
+
+    def _get(self):
         if not self._local_only():
             return
         u = urllib.parse.urlparse(self.path)
@@ -221,14 +306,14 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/ping":
             LAST_PING["t"] = time.time()
             LAST_PING["bye"] = None
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "app": "tallydash", "version": __version__})
         if u.path.startswith("/static/"):
             name = os.path.basename(u.path)
             p = os.path.join(PKG, "static", "fonts" if name.endswith(".woff2") else "", name)
             if os.path.isfile(p):
                 ctype = {"woff2": "font/woff2", "png": "image/png", "ico": "image/x-icon"}.get(name.rsplit(".", 1)[-1], "text/css")
                 with open(p, "rb") as f:
-                    return self._send(200, f.read(), ctype, {"Cache-Control": "max-age=86400"})
+                    return self._send(200, f.read(), ctype)
             return self._send(404, {"error": "not found"})
         if u.path == "/api/state":
             return self._send(200, _state())
@@ -246,15 +331,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read(), ctype, hdr)
         return self._send(404, {"error": "not found"})
 
-    def do_POST(self):
+    def _post(self):
         if not self._local_only():
             return
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlparse(origin).hostname not in ("127.0.0.1", "localhost"):
+            return self._send(403, {"error": "local access only"})      # another website cannot drive the app
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path == "/api/upload":
             kind = (q.get("kind") or [""])[0]
             if kind not in KINDS:
                 return self._send(400, {"error": "unknown file kind"})
+            if self._busy():
+                return None
             n = int(self.headers.get("Content-Length") or 0)
             os.makedirs(DATA, exist_ok=True)
             dest = os.path.join(DATA, KINDS[kind][0])
@@ -267,14 +357,30 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     f.write(chunk)
                     left -= len(chunk)
+            if left:                                             # window closed or connection lost midway
+                os.remove(tmp)
+                return self._send(400, {"error": "The file did not arrive completely. Try again."})
             os.replace(tmp, dest)
             info = _sniff(dest)
             meta = _read_json(FILES_META, {})
+            for other, (fname, _t) in KINDS.items():             # a real file replaces the sample set, not one third of it
+                if other != kind and str(meta.get(other, {}).get("original", "")).startswith("Sample: "):
+                    meta.pop(other, None)
+                    if os.path.exists(os.path.join(DATA, fname)):
+                        os.remove(os.path.join(DATA, fname))
+            if kind == "txn":                                    # dates belong to the previous transactions file
+                cur = _read_json(CONFIG, {})
+                if "as_at" in cur or "fy_start" in cur:
+                    cur.pop("as_at", None)
+                    cur.pop("fy_start", None)
+                    _write_json(CONFIG, cur)
             meta[kind] = {"original": urllib.parse.unquote(self.headers.get("X-File-Name") or KINDS[kind][0]),
                           "uploaded": dt.datetime.now().isoformat(timespec="minutes"), **info}
             _write_json(FILES_META, meta)
             return self._send(200, _state())
         if u.path == "/api/load-sample":
+            if self._busy():
+                return None
             import shutil
             os.makedirs(DATA, exist_ok=True)
             meta = _read_json(FILES_META, {})
@@ -290,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             _write_json(CONFIG, cur)
             return self._send(200, _state())
         if u.path == "/api/remove":
+            if self._busy():
+                return None
             kind = (q.get("kind") or [""])[0]
             if kind in KINDS:
                 p = os.path.join(DATA, KINDS[kind][0])
@@ -327,27 +435,55 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
-def _free_port(preferred=8765):
-    for p in [preferred] + list(range(8766, 8800)):
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", p))
-                return p
-            except OSError:
-                continue
-    return 0
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = not sys.platform.startswith("win")   # on Windows 'reuse' lets two apps share a port
+    daemon_threads = True
 
 
-def _already_running(port=8765):
-    """If the app is already open, return its URL so a second launch just shows the window."""
+def _port_free(p):
+    with socket.socket() as s:
+        if Server.allow_reuse_address:           # same rule the server itself binds with
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", p))
+            return True
+        except OSError:
+            return False
+
+
+def _who(port):
+    """Version of the Tally Dashboard engine listening on this port, '' if it is something else."""
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
-            if r.status == 200:
-                return f"http://127.0.0.1:{port}/"
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1.5) as r:
+            d = json.loads(r.read() or b"{}")
     except Exception:  # noqa: BLE001
-        return None
-    return None
+        return ""
+    if d.get("app") == "tallydash":
+        return d.get("version") or "?"
+    return "0.3.0" if d == {"ok": True} else ""
+
+
+def _claim_port():
+    """Returns (port, None) to start on, or (None, url) when this version is already running.
+    An older engine left running is asked to stop so an update takes effect."""
+    import urllib.request
+    for p in range(8765, 8800):
+        if _port_free(p):
+            return p, None
+        v = _who(p)
+        if v == __version__:
+            return None, f"http://127.0.0.1:{p}/"
+        if v:
+            try:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{p}/api/quit", data=b"{}", method="POST"), timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
+            for _ in range(25):
+                time.sleep(0.2)
+                if _port_free(p):
+                    return p, None
+    return 0, None
 
 
 def _browser_candidates():
@@ -363,7 +499,7 @@ def _browser_candidates():
 
 def open_window(url):
     """Open the app in its own window (Edge/Chrome app mode: no tabs or address bar). Falls back to the default browser."""
-    profile = os.path.join(BASE, ".window")
+    profile = os.path.join(LOCAL, ".window")
     for exe in _browser_candidates():
         if os.path.isfile(exe):
             try:
@@ -406,15 +542,16 @@ def serve(port=0, open_browser=True):
     os.makedirs(DATA, exist_ok=True)
     os.makedirs(OUT, exist_ok=True)
     if FROZEN:                                   # no console in the packaged app: keep a log instead
-        logf = open(os.path.join(BASE, "app.log"), "a", encoding="utf-8", buffering=1)
+        logp = os.path.join(BASE, "app.log")
+        logf = open(logp, "w" if os.path.exists(logp) and os.path.getsize(logp) > 1_000_000 else "a",
+                    encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = logf
     if not port:
-        url = _already_running()
-        if url:
+        port, url = _claim_port()
+        if url:                                  # already open: just show the window again
             open_window(url)
             return 0
-    port = port or _free_port()
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = Server(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/"
     print(f"Tally Dashboard {__version__} is running at {url} (files in {BASE})")
     if open_browser:

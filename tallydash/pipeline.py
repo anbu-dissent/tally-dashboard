@@ -10,6 +10,20 @@ from .model import build_books, load_config
 from .parse import load_work, parse_files
 
 
+def _free_name(path, log):
+    """The path itself, or a time-stamped sibling when the existing file is open in another program."""
+    if not os.path.exists(path):
+        return path
+    try:
+        with open(path, "ab"):
+            return path
+    except OSError:
+        root, ext = os.path.splitext(path)
+        alt = f"{root}_{dt.datetime.now():%H%M%S}{ext}"
+        log(f"{os.path.basename(path)} is open in another program; writing {os.path.basename(alt)} instead.")
+        return alt
+
+
 def run(txn, masters, out, closing=None, config_path="tallydash.json", as_at=None, work=None, shards=4,
         reuse=False, excel=True, write_json=False, log=print, progress=None):
     """Returns {'books': B, 'files': {...}}. progress(stage_text, pct) is optional."""
@@ -33,12 +47,12 @@ def run(txn, masters, out, closing=None, config_path="tallydash.json", as_at=Non
     stem = f"{slug}_FY{B['fy_start'][:4]}-{B['fy_end'][2:4]}"
     files = {}
     p("Writing dashboard", 75)
-    files["dashboard"] = build_dashboard(B, os.path.join(out, stem + "_dashboard.html"))
+    files["dashboard"] = build_dashboard(B, _free_name(os.path.join(out, stem + "_dashboard.html"), log))
     if excel:
         p("Writing Excel data pack", 82)
-        files["workbook"] = build_workbook(B, os.path.join(out, stem + "_data_pack.xlsx"))
+        files["workbook"] = build_workbook(B, _free_name(os.path.join(out, stem + "_data_pack.xlsx"), log))
         p("Writing raw CSV tables", 94)
-        files["raw_csv"] = write_raw_csv_zip(T, M, os.path.join(out, stem + "_raw_tables_csv.zip"), MC)
+        files["raw_csv"] = write_raw_csv_zip(T, M, _free_name(os.path.join(out, stem + "_raw_tables_csv.zip"), log), MC)
     if write_json:
         files["json"] = os.path.join(out, stem + "_dashboard_data.json")
         with open(files["json"], "w", encoding="utf-8") as f:

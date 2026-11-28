@@ -14,6 +14,7 @@ table) and _ROOT_ID (row in the top-level table, e.g. the voucher).
 """
 import collections
 import concurrent.futures as cf
+from concurrent.futures.process import BrokenProcessPool
 import os
 import pickle
 import re
@@ -239,40 +240,70 @@ def _job(text):
 FILES = [("txn", "Transactions"), ("masters", "Opening masters"), ("closing", "Closing masters")]
 
 
+class _Inline:
+    """Same interface as a process pool, but runs in this process (slower, always available)."""
+    class _Done:
+        def __init__(self, v):
+            self.v = v
+
+        def result(self):
+            return self.v
+
+    def submit(self, fn, *a):
+        return self._Done(fn(*a))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
 def parse_files(txn_path, masters_path, work, shards=4, log=print, closing_path=None, progress=None):
     """Parse the exports and pickle them to work/. Returns (T, M, MC, companies)."""
     os.makedirs(work, exist_ok=True)
-    paths = {"txn": txn_path, "masters": masters_path, "closing": closing_path}
-    companies = {}
-    jobs = {}
     for f in ("txn.pkl", "masters.pkl", "closing.pkl"):
         if os.path.exists(os.path.join(work, f)):
             os.remove(os.path.join(work, f))
-    with cf.ProcessPoolExecutor(max_workers=max(2, shards)) as ex:
-        for label, title in FILES:
-            path = paths[label]
-            if not path:
-                continue
-            if progress:
-                progress(f"Reading {title}")
-            s = read_clean(path)
-            companies[title] = company_name(s)
-            parts = shard_text(s, shards if label == "txn" else 1)
-            jobs[label] = [ex.submit(_job, p) for p in parts]
-            log(f"{title}: {os.path.basename(path)} -> {len(parts)} part(s), {len(s) / 1e6:.1f}M characters")
-        result = {}
-        for label, futs in jobs.items():
-            if progress:
-                progress(f"Parsing {dict(FILES)[label]}")
-            tables, dups = merge([f.result() for f in futs])
-            result[label] = tables
-            with open(os.path.join(work, label + ".pkl"), "wb") as f:
-                pickle.dump(tables, f)
-            tops = ", ".join(f"{k}={len(v['rows'])}" for k, v in tables.items() if "." not in k)
-            log(f"{dict(FILES)[label]}: {tops}" + (f"; {dups} duplicate(s) skipped" if dups else ""))
+    paths = {"txn": txn_path, "masters": masters_path, "closing": closing_path}
+    try:
+        with cf.ProcessPoolExecutor(max_workers=max(2, shards)) as ex:
+            result, companies = _parse_with(ex, paths, work, shards, log, progress)
+    except (BrokenProcessPool, OSError) as e:
+        if isinstance(e, FileNotFoundError):
+            raise
+        # antivirus or low memory can stop the helper processes; one process is slower but works
+        log(f"Parallel reading was interrupted ({type(e).__name__}); reading one part at a time instead.")
+        result, companies = _parse_with(_Inline(), paths, work, 1, log, progress)
     with open(os.path.join(work, "meta.pkl"), "wb") as f:
         pickle.dump({"companies": companies}, f)
     return result.get("txn"), result.get("masters"), result.get("closing"), companies
+
+
+def _parse_with(ex, paths, work, shards, log, progress):
+    companies, jobs, result = {}, {}, {}
+    for label, title in FILES:
+        path = paths[label]
+        if not path:
+            continue
+        if progress:
+            progress(f"Reading {title}")
+        s = read_clean(path)
+        companies[title] = company_name(s)
+        parts = shard_text(s, shards if label == "txn" else 1)
+        jobs[label] = [ex.submit(_job, p) for p in parts]
+        log(f"{title}: {os.path.basename(path)} -> {len(parts)} part(s), {len(s) / 1e6:.1f}M characters")
+        del s, parts
+    for label, futs in jobs.items():
+        if progress:
+            progress(f"Parsing {dict(FILES)[label]}")
+        tables, dups = merge([f.result() for f in futs])
+        result[label] = tables
+        with open(os.path.join(work, label + ".pkl"), "wb") as f:
+            pickle.dump(tables, f)
+        tops = ", ".join(f"{k}={len(v['rows'])}" for k, v in tables.items() if "." not in k)
+        log(f"{dict(FILES)[label]}: {tops}" + (f"; {dups} duplicate(s) skipped" if dups else ""))
+    return result, companies
 
 
 def load_work(work):
